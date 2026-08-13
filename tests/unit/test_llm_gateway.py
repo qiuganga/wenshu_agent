@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from langchain_core.runnables import RunnableLambda
 
@@ -90,6 +92,23 @@ async def test_gateway_falls_back_after_primary_failure(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_gateway_applies_hard_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_config.llm, "max_retries", 0)
+    monkeypatch.setattr(app_config.llm, "timeout_seconds", 0.001)
+
+    async def slow(_payload):
+        await asyncio.sleep(0.05)
+        return "late"
+
+    router = FakeRouter({"primary-model": RunnableLambda(slow)}, fallback_model="")
+    gateway = LLMGateway(router=router, prompt_manager=prompt_manager(tmp_path))
+
+    with pytest.raises(TimeoutError):
+        await gateway.ainvoke_text("echo", {"name": "world"})
+    assert router.created == ["primary-model"]
+
+
+@pytest.mark.asyncio
 async def test_gateway_streaming_records_output(tmp_path, monkeypatch):
     monkeypatch.setattr(app_config.llm, "max_retries", 0)
     router = FakeRouter({"primary-model": RunnableLambda(lambda payload: "stream-ok")})
@@ -124,3 +143,26 @@ async def test_gateway_structured_output_uses_schema(tmp_path, monkeypatch):
     result = await gateway.ainvoke_structured("echo", {"name": "ok"}, Result)
 
     assert result == Result(value="ok")
+
+
+@pytest.mark.asyncio
+async def test_gateway_structured_output_falls_back_when_provider_rejects_native_mode(tmp_path, monkeypatch):
+    from pydantic import BaseModel
+
+    class Result(BaseModel):
+        value: str
+
+    class Client(RunnableLambda):
+        def __init__(self):
+            super().__init__(lambda payload: '{"value": "fallback-ok"}')
+
+        def with_structured_output(self, schema):
+            raise ValueError("structured output is not supported")
+
+    monkeypatch.setattr(app_config.llm, "max_retries", 0)
+    router = FakeRouter({"primary-model": Client()})
+    gateway = LLMGateway(router=router, prompt_manager=prompt_manager(tmp_path))
+
+    result = await gateway.ainvoke_structured("echo", {"name": "ignored"}, Result)
+
+    assert result == Result(value="fallback-ok")

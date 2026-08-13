@@ -63,6 +63,7 @@ class QdrantConfig:
     host: str = "localhost"
     port: int = 6333
     embedding_size: int = 1024
+    search_score_threshold: float = 0.45
 
 
 @dataclass
@@ -115,6 +116,7 @@ class AgentConfig:
     result_sample_rows: int = 20
     result_sample_value_max_chars: int = 500
     query_timeout_seconds: int = 10
+    recall_timeout_seconds: int = 8
     llm_output_parse_retries: int = 2
     allow_select_star: bool = False
     expose_sql_to_client: bool = False
@@ -128,7 +130,7 @@ class AgentConfig:
     admission_timeout_seconds: float = 2
     request_dedup_ttl_seconds: float = 30
     request_dedup_max_entries: int = 1000
-    query_total_timeout_seconds: float = 60
+    query_total_timeout_seconds: float = 120
     checkpoint_ttl_seconds: int = 3600
     token_batch_chars: int = 80
     max_candidate_tables: int = 10
@@ -137,6 +139,7 @@ class AgentConfig:
     max_query_cost: float = 100000.0
     max_join_tables: int = 8
     max_full_scan_fact_tables: int = 0
+    max_small_fact_full_scan_rows: int = 1000
     max_unknown_full_scan_rows: int = 10000
     allow_dimension_full_scan: bool = True
     explain_timeout_seconds: int = 5
@@ -391,6 +394,10 @@ def validate_runtime_config(config: AppConfig = app_config) -> None:
         raise ValueError("agent.result_sample_rows must be <= agent.max_result_rows")
     if config.agent.query_timeout_seconds <= 0:
         raise ValueError("agent.query_timeout_seconds must be greater than 0")
+    if config.agent.recall_timeout_seconds <= 0:
+        raise ValueError("agent.recall_timeout_seconds must be greater than 0")
+    if config.agent.recall_timeout_seconds > 60:
+        raise ValueError("agent.recall_timeout_seconds must be <= 60")
     if config.agent.llm_output_parse_retries < 0:
         raise ValueError("agent.llm_output_parse_retries must be >= 0")
     if config.agent.max_sse_payload_bytes < 4096:
@@ -411,6 +418,10 @@ def validate_runtime_config(config: AppConfig = app_config) -> None:
         raise ValueError("agent.max_full_scan_fact_tables must be >= 0")
     if config.agent.max_full_scan_fact_tables > config.agent.max_join_tables:
         raise ValueError("agent.max_full_scan_fact_tables must be <= agent.max_join_tables")
+    if config.agent.max_small_fact_full_scan_rows < 1:
+        raise ValueError("agent.max_small_fact_full_scan_rows must be >= 1")
+    if config.agent.max_small_fact_full_scan_rows > config.agent.max_estimated_rows:
+        raise ValueError("agent.max_small_fact_full_scan_rows must be <= agent.max_estimated_rows")
     if config.agent.max_unknown_full_scan_rows < 1:
         raise ValueError("agent.max_unknown_full_scan_rows must be >= 1")
     if config.agent.max_unknown_full_scan_rows > config.agent.max_estimated_rows:

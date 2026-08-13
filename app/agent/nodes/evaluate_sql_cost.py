@@ -50,6 +50,7 @@ async def evaluate_sql_cost(state: DataAgentState, runtime: Runtime[DataAgentCon
             max_query_cost=app_config.agent.max_query_cost,
             max_join_tables=app_config.agent.max_join_tables,
             max_full_scan_fact_tables=app_config.agent.max_full_scan_fact_tables,
+            max_small_fact_full_scan_rows=app_config.agent.max_small_fact_full_scan_rows,
             max_unknown_full_scan_rows=app_config.agent.max_unknown_full_scan_rows,
             allow_dimension_full_scan=app_config.agent.allow_dimension_full_scan,
             reject_full_table_scan=app_config.agent.reject_full_table_scan,

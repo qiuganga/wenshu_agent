@@ -184,6 +184,18 @@ def _string_list(value: Any) -> list[str]:
     return [str(value)]
 
 
+def _table_rows(parsed: Any, table_name: str) -> int:
+    rows = 0
+    for node in _walk(parsed):
+        table = node.get("table")
+        if not isinstance(table, Mapping):
+            continue
+        current_name = str(table.get("table_name") or table.get("table") or "unknown")
+        if current_name == table_name:
+            rows += _to_int(table.get("rows_examined_per_scan") or table.get("rows") or 0)
+    return rows
+
+
 def _parse_explain(explain: Any) -> Any:
     if isinstance(explain, str):
         try:
@@ -326,6 +338,7 @@ def assess_explain_json(
     max_query_cost: float = 100_000.0,
     max_join_tables: int = 8,
     max_full_scan_fact_tables: int = 0,
+    max_small_fact_full_scan_rows: int = 1_000,
     max_unknown_full_scan_rows: int = 10_000,
     allow_dimension_full_scan: bool = True,
     reject_full_table_scan: bool = False,
@@ -391,8 +404,16 @@ def assess_explain_json(
         _append_unique(assessment.rejection_reasons, "QUERY_COST_EXCEEDED")
     if assessment.table_count > max_join_tables:
         _append_unique(assessment.rejection_reasons, "TOO_MANY_JOIN_TABLES")
-    if len(assessment.full_scan_fact_tables) > max_full_scan_fact_tables:
+    large_fact_full_scan_tables = [
+        table_name
+        for table_name in assessment.full_scan_fact_tables
+        if assessment.access_types.get(table_name, "").upper() == "ALL"
+        and _to_int(_table_rows(parsed, table_name)) > max_small_fact_full_scan_rows
+    ]
+    if len(assessment.full_scan_fact_tables) > max_full_scan_fact_tables and large_fact_full_scan_tables:
         _append_unique(assessment.rejection_reasons, "FACT_TABLE_FULL_SCAN")
+    elif assessment.full_scan_fact_tables:
+        _append_unique(assessment.warnings, "SMALL_FACT_TABLE_FULL_SCAN_ALLOWED")
     if reject_full_table_scan and assessment.full_scan_tables:
         _append_unique(assessment.rejection_reasons, "FULL_TABLE_SCAN_REJECTED")
     if not allow_dimension_full_scan and assessment.full_scan_dimension_tables:

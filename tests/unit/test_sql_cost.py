@@ -93,15 +93,30 @@ def test_dimension_full_scan_is_allowed_by_default():
 
 def test_fact_full_scan_is_rejected():
     assessment = assess_explain_json(
-        '{"query_block":{"table":{"table_name":"fact_order","access_type":"ALL","rows_examined_per_scan":10}}}',
+        '{"query_block":{"table":{"table_name":"fact_order","access_type":"ALL","rows_examined_per_scan":10000}}}',
         table_infos=[{"name": "fact_order", "role": "fact"}],
         max_full_scan_fact_tables=0,
+        max_small_fact_full_scan_rows=1000,
     )
 
     assert assessment.accepted is False
     assert assessment.full_scan_tables == ["fact_order"]
     assert assessment.full_scan_fact_tables == ["fact_order"]
     assert "FACT_TABLE_FULL_SCAN" in assessment.rejection_reasons
+
+
+def test_small_fact_full_scan_is_allowed_with_warning():
+    assessment = assess_explain_json(
+        '{"query_block":{"table":{"table_name":"fact_order","access_type":"ALL","rows_examined_per_scan":2}}}',
+        table_infos=[{"name": "fact_order", "role": "fact"}],
+        max_full_scan_fact_tables=0,
+        max_small_fact_full_scan_rows=1000,
+    )
+
+    assert assessment.accepted is True
+    assert assessment.full_scan_fact_tables == ["fact_order"]
+    assert "SMALL_FACT_TABLE_FULL_SCAN_ALLOWED" in assessment.warnings
+    assert "FACT_TABLE_FULL_SCAN" not in assessment.rejection_reasons
 
 
 def test_unknown_small_full_scan_is_allowed_with_warning():

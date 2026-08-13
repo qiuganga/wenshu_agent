@@ -41,6 +41,7 @@ qdrant:
   host: localhost
   port: 6333
   embedding_size: 1024
+  search_score_threshold: 0.45
 
 embedding:
   host: localhost
@@ -81,6 +82,7 @@ agent:
   result_sample_rows: 20
   result_sample_value_max_chars: 500
   query_timeout_seconds: 10
+  recall_timeout_seconds: 8
   llm_output_parse_retries: 2
   allow_select_star: false
   expose_sql_to_client: false
@@ -94,7 +96,7 @@ agent:
   admission_timeout_seconds: 2
   request_dedup_ttl_seconds: 30
   request_dedup_max_entries: 1000
-  query_total_timeout_seconds: 60
+  query_total_timeout_seconds: 120
   checkpoint_ttl_seconds: 3600
   token_batch_chars: 80
   max_candidate_tables: 10
@@ -103,6 +105,7 @@ agent:
   max_query_cost: 100000.0
   max_join_tables: 8
   max_full_scan_fact_tables: 0
+  max_small_fact_full_scan_rows: 1000
   max_unknown_full_scan_rows: 10000
   allow_dimension_full_scan: true
   explain_timeout_seconds: 5

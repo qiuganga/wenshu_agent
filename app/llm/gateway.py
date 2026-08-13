@@ -68,7 +68,7 @@ class LLMGateway:
                     if isinstance(result, schema):
                         return result
                     return schema.model_validate(result)
-                except NotImplementedError:
+                except (NotImplementedError, ValueError, TypeError, RuntimeError):
                     pass
                 except ValidationError:
                     raise
@@ -176,9 +176,9 @@ class LLMGateway:
                 ):
                     chain_or_result = call_factory(client, prompt)
                     result = (
-                        await chain_or_result.ainvoke(payload)
+                        await asyncio.wait_for(chain_or_result.ainvoke(payload), timeout=app_config.llm.timeout_seconds)
                         if hasattr(chain_or_result, "ainvoke")
-                        else await chain_or_result
+                        else await asyncio.wait_for(chain_or_result, timeout=app_config.llm.timeout_seconds)
                     )
                 response_text = str(getattr(result, "content", result))
                 self._record_usage(

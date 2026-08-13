@@ -45,22 +45,28 @@ class BaseQdrantRepository[T]:
             ]
             await self.client.upsert(collection_name=self.collection_name, points=batch_points)
 
-    async def search(self, embedding: list[float], score_threshold: float = 0.6, limit: int = 5) -> list[T]:
+    async def search(
+        self,
+        embedding: list[float],
+        score_threshold: float | None = None,
+        limit: int = 5,
+    ) -> list[T]:
         scored = await self.search_with_scores(embedding, score_threshold=score_threshold, limit=limit)
         return [candidate.payload for candidate in scored]
 
     async def search_with_scores(
         self,
         embedding: list[float],
-        score_threshold: float = 0.6,
+        score_threshold: float | None = None,
         limit: int = 5,
     ) -> list[ScoredCandidate[T]]:
         if not await self.client.collection_exists(self.collection_name):
             return []
+        threshold = app_config.qdrant.search_score_threshold if score_threshold is None else score_threshold
         result = await self.client.query_points(
             collection_name=self.collection_name,
             query=embedding,
-            score_threshold=score_threshold,
+            score_threshold=threshold,
             limit=limit,
         )
         return [
