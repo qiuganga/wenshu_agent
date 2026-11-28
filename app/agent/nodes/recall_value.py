@@ -1,3 +1,5 @@
+from functools import partial
+
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
@@ -16,8 +18,8 @@ async def recall_value(state: DataAgentState, runtime: Runtime[DataAgentContext]
     keywords = state.get("keywords", [])
     value_es_repository = runtime.context["value_es_repository"]
 
-    expanded_keywords = await recall_with_timeout(
-        llm.ainvoke_json("extend_keywords_for_value_recall", {"query": query}),
+    expanded_keywords: object = await recall_with_timeout(
+        partial(llm.ainvoke_json, "extend_keywords_for_value_recall", {"query": query}),
         state=state,
         node="recall_value",
         operation_name="keyword_expansion",
@@ -29,7 +31,7 @@ async def recall_value(state: DataAgentState, runtime: Runtime[DataAgentContext]
     values_map: dict[str, ValueInfoES] = {}
     for keyword in list(dict.fromkeys(keywords + [str(value) for value in expanded_keywords])):
         values: list[ValueInfoES] = await recall_with_timeout(
-            value_es_repository.search(keyword),
+            partial(value_es_repository.search, keyword),
             state=state,
             node="recall_value",
             operation_name="es_search",

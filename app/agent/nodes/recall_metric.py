@@ -1,7 +1,9 @@
+from functools import partial
+
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
-from app.agent.nodes._recall_utils import recall_with_timeout
+from app.agent.nodes._recall_utils import recall_embeddings, recall_with_timeout
 from app.agent.ranking.models import ScoredCandidate
 from app.agent.state import DataAgentState
 from app.core.logging import logger
@@ -18,8 +20,8 @@ async def recall_metric(state: DataAgentState, runtime: Runtime[DataAgentContext
     embedding_client = runtime.context["embedding_client"]
     repository = runtime.context["metric_qdrant_repository"]
 
-    expanded_keywords = await recall_with_timeout(
-        llm.ainvoke_json("extend_keywords_for_metric_recall", {"query": query}),
+    expanded_keywords: object = await recall_with_timeout(
+        partial(llm.ainvoke_json, "extend_keywords_for_metric_recall", {"query": query}),
         state=state,
         node="recall_metric",
         operation_name="keyword_expansion",
@@ -30,19 +32,16 @@ async def recall_metric(state: DataAgentState, runtime: Runtime[DataAgentContext
 
     retrieved_map: dict[str, MetricInfoQdrant] = {}
     metric_vector_scores: dict[str, float] = {}
-    for keyword in list(dict.fromkeys(keywords + [str(value) for value in expanded_keywords])):
-        embedding = await recall_with_timeout(
-            embedding_client.aembed_query(keyword),
-            state=state,
-            node="recall_metric",
-            operation_name="embedding",
-            default=[],
-        )
-        if not embedding:
-            continue
+    async for embedding in recall_embeddings(
+        keywords + [str(value) for value in expanded_keywords],
+        embed_batch=embedding_client.aembed_documents,
+        embed_one=embedding_client.aembed_query,
+        state=state,
+        node="recall_metric",
+    ):
         if hasattr(repository, "search_with_scores"):
             scored_payloads: list[ScoredCandidate[MetricInfoQdrant]] = await recall_with_timeout(
-                repository.search_with_scores(embedding),
+                partial(repository.search_with_scores, embedding),
                 state=state,
                 node="recall_metric",
                 operation_name="qdrant_search",
@@ -50,7 +49,7 @@ async def recall_metric(state: DataAgentState, runtime: Runtime[DataAgentContext
             )
         else:
             payloads: list[MetricInfoQdrant] = await recall_with_timeout(
-                repository.search(embedding),
+                partial(repository.search, embedding),
                 state=state,
                 node="recall_metric",
                 operation_name="qdrant_search",

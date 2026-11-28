@@ -1,12 +1,15 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import pytest
 
 from app.agent.nodes import recall_column as recall_column_module
 from app.agent.nodes import recall_metric as recall_metric_module
 from app.agent.nodes import recall_value as recall_value_module
+from app.agent.nodes._recall_utils import recall_embeddings
 from app.config.app_config import app_config
+from app.service.query_lifecycle import QueryLifecycleError
 
 
 class SlowLLM:
@@ -21,6 +24,9 @@ class EmptyLLM:
 
 
 class FakeEmbedding:
+    async def aembed_documents(self, keywords):
+        return [[0.1, 0.2] for _ in keywords]
+
     async def aembed_query(self, _keyword):
         return [0.1, 0.2]
 
@@ -103,3 +109,64 @@ async def test_recall_value_external_error_falls_back(monkeypatch):
     )
 
     assert result["retrieved_values"] == []
+
+
+@pytest.mark.parametrize("node_name", ["recall_column", "recall_metric"])
+async def test_vector_recall_batches_unique_keywords_in_order(monkeypatch, node_name):
+    module, repository_key = {
+        "recall_column": (recall_column_module, "column_qdrant_repository"),
+        "recall_metric": (recall_metric_module, "metric_qdrant_repository"),
+    }[node_name]
+    keywords = [str(i) for i in range(18)]
+    embed_batch = AsyncMock(side_effect=lambda texts: [[float(text)] for text in texts])
+    embed_one = AsyncMock()
+    search = AsyncMock(return_value=[])
+    monkeypatch.setattr(module, "llm", SimpleNamespace(ainvoke_json=AsyncMock(return_value=["0", "16", "17"])))
+
+    await getattr(module, node_name)(
+        {"query": "sales", "keywords": keywords[:16]},
+        runtime_for(
+            {
+                "embedding_client": SimpleNamespace(aembed_documents=embed_batch, aembed_query=embed_one),
+                repository_key: SimpleNamespace(search_with_scores=search),
+            }
+        ),
+    )
+
+    assert embed_batch.await_args_list == [call(keywords[:16]), call(keywords[16:])]
+    embed_one.assert_not_called()
+    assert search.await_args_list == [call([float(i)]) for i in range(18)]
+
+
+@pytest.mark.parametrize("batch_result", [RuntimeError("batch rejected"), TimeoutError(), [[99.0]], [[99.0], None]])
+async def test_invalid_batch_falls_back_without_using_misaligned_vectors(batch_result):
+    async def embed_batch(_keywords):
+        if isinstance(batch_result, Exception):
+            raise batch_result
+        return batch_result
+
+    embed_one = AsyncMock(side_effect=[[1.0], []])
+    vectors = [
+        vector
+        async for vector in recall_embeddings(
+            ["first", "second"], embed_batch=embed_batch, embed_one=embed_one, state={}, node="recall_column"
+        )
+    ]
+
+    assert vectors == [[1.0]]
+    assert embed_one.await_args_list == [call("first"), call("second")]
+
+
+@pytest.mark.parametrize("budget_expired", [True, False])
+async def test_batch_cancellation_and_exhausted_budget_do_not_start_single_requests(budget_expired):
+    embed_batch = AsyncMock(side_effect=asyncio.CancelledError)
+    embed_one = AsyncMock()
+    state = {"budget": {"deadline": 0}} if budget_expired else {}
+    with pytest.raises(QueryLifecycleError if budget_expired else asyncio.CancelledError):
+        async for _ in recall_embeddings(
+            ["first", "second"], embed_batch=embed_batch, embed_one=embed_one, state=state, node="recall_metric"
+        ):
+            pytest.fail("Recall must stop before yielding any vectors")
+
+    assert embed_batch.call_count == (0 if budget_expired else 1)
+    embed_one.assert_not_called()
