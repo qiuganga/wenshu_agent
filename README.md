@@ -40,6 +40,14 @@
 - uv
 - Docker Compose
 
+## 前端控制台
+
+前端位于 [frontend/](frontend/README.md)，使用 Vue 3 和 Vite。
+在该目录运行 `npm ci` 和 `npm run dev` 即可启动。
+默认代理后端 `http://127.0.0.1:8001`，后端启动端口应与之保持一致。
+支持 SSE 执行进度、结果样本、停止接收、超时和手动重试。
+部署配置、接口契约和测试命令见前端 README。
+
 ## 架构图
 
 ```mermaid
