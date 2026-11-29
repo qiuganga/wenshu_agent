@@ -1,7 +1,7 @@
 import asyncio
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from sqlalchemy import text
 
 from app.clients.embedding_client_manager import embedding_client_manager
@@ -11,6 +11,7 @@ from app.clients.qdrant_client_manager import qdrant_client_manager
 from app.clients.redis_client_manager import redis_client_manager
 
 health_router = APIRouter()
+PROBE_TIMEOUT_SECONDS = 2.0
 
 
 @health_router.get("/health/live")
@@ -54,7 +55,7 @@ async def _check_embedding() -> bool:
 
 
 @health_router.get("/health/ready")
-async def ready():
+async def ready(response: Response):
     checks = {
         "meta_mysql": _check_mysql(meta_mysql_client_manager),
         "dw_mysql": _check_mysql(dw_mysql_client_manager),
@@ -63,11 +64,16 @@ async def ready():
         "redis": _check_redis(),
         "embedding": _check_embedding(),
     }
-    results = {}
-    for name, coro in checks.items():
+
+    async def probe(coro):
         try:
-            results[name] = await asyncio.wait_for(coro, timeout=3)
+            async with asyncio.timeout(PROBE_TIMEOUT_SECONDS):
+                return bool(await coro)
         except Exception:
-            results[name] = False
+            return False
+
+    values = await asyncio.gather(*(probe(coro) for coro in checks.values()))
+    results = dict(zip(checks, values, strict=True))
     status = "ok" if all(results.values()) else "degraded"
+    response.status_code = 200 if status == "ok" else 503
     return {"status": status, "checks": results}

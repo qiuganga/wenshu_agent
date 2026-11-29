@@ -1,4 +1,5 @@
 import pytest
+from fastapi import Response
 
 from app.api.routers import health_router as health_module
 from app.service.query_lifecycle import QueryAdmissionController, QueryLifecycleError
@@ -29,7 +30,7 @@ async def test_qdrant_unavailable_makes_ready_degraded(monkeypatch):
     monkeypatch.setattr(health_module, "_check_redis", ok)
     monkeypatch.setattr(health_module, "_check_embedding", ok)
 
-    result = await health_module.ready()
+    result = await health_module.ready(Response())
 
     assert result["status"] == "degraded"
     assert result["checks"]["qdrant"] is False
@@ -49,7 +50,7 @@ async def test_mysql_unavailable_makes_ready_degraded(monkeypatch):
     monkeypatch.setattr(health_module, "_check_redis", ok)
     monkeypatch.setattr(health_module, "_check_embedding", ok)
 
-    result = await health_module.ready()
+    result = await health_module.ready(Response())
 
     assert result["status"] == "degraded"
     assert result["checks"]["meta_mysql"] is False

@@ -7,6 +7,9 @@ from app.api.schemas.query_schema import QueryRequest
 from app.cache.key_builder import CacheKeyBuilder
 from app.cache.models import CacheLookupResult, CacheScope
 from app.cache.service import CacheLookupOutcome
+from app.core.context import execution_id_ctx_var
+from app.service import query_service as query_service_module
+from app.service.query_lifecycle import QueryAdmissionController
 from app.service.query_service import QueryService
 
 
@@ -112,3 +115,58 @@ def test_query_cache_identity_is_user_scope_isolated():
 
     assert user_a.query_hash != user_b.query_hash
     assert user_a.scope_hash != user_b.scope_hash
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["hit", "fill", "error", "close", "release_error"])
+async def test_cache_paths_release_admission_and_restore_context(monkeypatch, path):
+    controller = QueryAdmissionController(max_global=1, max_per_user=1, timeout_seconds=0.01)
+    monkeypatch.setattr(query_service_module, "admission_controller", controller)
+    hit = CacheLookupOutcome(
+        CacheLookupResult(True, "exact"),
+        {"final_answer": "cached", "result_summary": {}},
+    )
+    cache = FakeCacheService(hit if path in {"hit", "close"} else None)
+
+    async def acquire(identity):
+        return None
+
+    async def filled(identity):
+        return hit
+
+    async def broken(identity):
+        raise RuntimeError("cache unavailable")
+
+    if path == "fill":
+        monkeypatch.setattr(cache, "acquire_lease", acquire)
+        monkeypatch.setattr(cache, "wait_for_fill", filled)
+    if path == "error":
+        monkeypatch.setattr(cache, "lookup", broken)
+    if path == "release_error":
+
+        async def broken_release(identity, owner):
+            raise RuntimeError("cache unavailable")
+
+        monkeypatch.setattr(cache, "release_lease", broken_release)
+    token = execution_id_ctx_var.set("parent-execution")
+    stream = service(RecordingGraph(), cache).query(QueryRequest(query="hello", user_id="cleanup-user"))
+    try:
+        if path == "close":
+            await anext(stream)
+            await anext(stream)
+        elif path in {"error", "release_error"}:
+            with pytest.raises(RuntimeError, match="cache unavailable"):
+                await collect_from_stream(stream)
+        else:
+            await collect_from_stream(stream)
+    finally:
+        await stream.aclose()
+    try:
+        assert controller.snapshot_for("cleanup-user").global_active_queries == 0
+        assert execution_id_ctx_var.get() == "parent-execution"
+    finally:
+        execution_id_ctx_var.reset(token)
+
+
+async def collect_from_stream(stream):
+    return [chunk async for chunk in stream]

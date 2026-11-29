@@ -63,3 +63,31 @@ async def test_cancelled_error_is_not_wrapped():
     await generator.__anext__()
     with pytest.raises(asyncio.CancelledError):
         await generator.__anext__()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_joins_pending_queue_reader(monkeypatch):
+    from app.service import query_service as service_module
+    from app.service.query_lifecycle import QueryAdmissionController
+
+    controller = QueryAdmissionController(max_global=1, max_per_user=1, timeout_seconds=0.01)
+    monkeypatch.setattr(service_module, "admission_controller", controller)
+    entered = asyncio.Event()
+
+    class WaitingGraph:
+        async def astream(self, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+            yield  # pragma: no cover
+
+    async def consume():
+        return [event async for event in make_service(WaitingGraph()).query(QueryRequest(query="hello"))]
+
+    existing = asyncio.all_tasks()
+    worker = asyncio.create_task(consume())
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    worker.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await worker
+    assert controller.snapshot_for("anonymous").global_active_queries == 0
+    assert not [task for task in asyncio.all_tasks() - existing if not task.done()]
