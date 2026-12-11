@@ -3,8 +3,7 @@ from functools import partial
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
-from app.agent.nodes._recall_utils import recall_embeddings, recall_with_timeout
-from app.agent.ranking.models import ScoredCandidate
+from app.agent.nodes._recall_utils import recall_embedding_batches, recall_with_timeout, search_recall_candidates
 from app.agent.state import DataAgentState
 from app.core.logging import logger
 from app.llm.gateway import llm_gateway as llm
@@ -32,31 +31,14 @@ async def recall_metric(state: DataAgentState, runtime: Runtime[DataAgentContext
 
     retrieved_map: dict[str, MetricInfoQdrant] = {}
     metric_vector_scores: dict[str, float] = {}
-    async for embedding in recall_embeddings(
+    async for embeddings in recall_embedding_batches(
         keywords + [str(value) for value in expanded_keywords],
         embed_batch=embedding_client.aembed_documents,
         embed_one=embedding_client.aembed_query,
         state=state,
         node="recall_metric",
     ):
-        if hasattr(repository, "search_with_scores"):
-            scored_payloads: list[ScoredCandidate[MetricInfoQdrant]] = await recall_with_timeout(
-                partial(repository.search_with_scores, embedding),
-                state=state,
-                node="recall_metric",
-                operation_name="qdrant_search",
-                default=[],
-            )
-        else:
-            payloads: list[MetricInfoQdrant] = await recall_with_timeout(
-                partial(repository.search, embedding),
-                state=state,
-                node="recall_metric",
-                operation_name="qdrant_search",
-                default=[],
-            )
-            scored_payloads = [ScoredCandidate(payload, 0.0) for payload in payloads]
-        for candidate in scored_payloads:
+        async for candidate in search_recall_candidates(repository, embeddings, state=state, node="recall_metric"):
             payload = candidate.payload
             retrieved_map.setdefault(payload["id"], payload)
             metric_vector_scores[payload["name"]] = max(metric_vector_scores.get(payload["name"], 0.0), candidate.score)
