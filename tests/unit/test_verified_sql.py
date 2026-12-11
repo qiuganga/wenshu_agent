@@ -3,6 +3,7 @@ import sqlite3
 import pytest
 
 from app.evaluation.dataset import EvaluationCase, EvaluationDataset
+from app.evaluation.grounding import physical_tables
 from app.evaluation.verified_sql import consensus, matches_reference, observe, open_snapshot
 from evals.verified import Prediction, evaluate, regressions
 
@@ -71,3 +72,38 @@ def test_regressions_track_result_errors_even_for_executable_sql(snapshot):
     assert "SELECT" not in str(current)
     with pytest.raises(ValueError, match="incompatible"):
         regressions(baseline, {**current, "snapshot_hash": "changed"})
+
+
+def test_multiple_snapshots_catch_an_accidental_match(snapshot, tmp_path):
+    refunds = tmp_path / "refunds.sqlite"
+    with sqlite3.connect(refunds) as db:
+        db.executescript("CREATE TABLE sales(amount INT); INSERT INTO sales VALUES (10),(10),(20),(-5);")
+    dataset = EvaluationDataset(
+        "v1",
+        [EvaluationCase("total", "Total sales?", expected_sql="SELECT SUM(amount) FROM sales")],
+        "hash",
+    )
+    predictions = {"total": Prediction(action="answer", sql="SELECT SUM(amount) FROM sales WHERE amount > 0")}
+    assert evaluate(dataset, predictions, snapshot)["verified_result_accuracy"] == 1
+    report = evaluate(dataset, predictions, [snapshot, refunds])
+    assert report["cases"]["total"]["snapshot_result_matches"] == [True, False]
+    assert report["verified_result_accuracy"] == 0
+    with pytest.raises(ValueError, match="incompatible"):
+        regressions(report, evaluate(dataset, predictions, [refunds, snapshot]))
+
+
+def test_grounding_distinguishes_correct_queries_from_missing_context(snapshot):
+    dataset = EvaluationDataset(
+        "v1", [EvaluationCase("total", "Total sales?", expected_sql="SELECT SUM(amount) FROM sales")], "hash"
+    )
+    sql = "WITH bucket AS (SELECT amount FROM sales) SELECT SUM(amount) FROM bucket"
+    assert physical_tables(sql, "sqlite") == {"sales"}
+    prediction = Prediction(action="answer", sql=sql, shown_tables=[])
+    report = evaluate(dataset, {"total": prediction}, snapshot)
+    assert report["verified_result_accuracy"] == 1
+    assert report["grounded_result_accuracy"] == 0
+    assert report["cases"]["total"]["required_table_recall"] == 0
+    assert report["cases"]["total"]["out_of_context_table_count"] == 1
+    prediction.shown_tables = ["sales"]
+    report = evaluate(dataset, {"total": prediction}, snapshot)
+    assert report["grounded_result_accuracy"] == 1

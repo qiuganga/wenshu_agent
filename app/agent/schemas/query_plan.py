@@ -5,9 +5,15 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+class ClarificationProbe(BaseModel):
+    metric: str = Field(default="", max_length=80)
+    period: Literal["", "this_month", "last_month", "this_quarter", "last_quarter", "this_year", "last_year"] = ""
+
+
 class QueryPlan(BaseModel):
     action: Literal["answer", "ask", "refuse"] = "answer"
     clarification_topic: Literal["metric", "period", "comparison", "entity", "scope"] = "scope"
+    clarification_probes: list[ClarificationProbe] = Field(default_factory=list, max_length=3)
     intent: str = ""
     tables: list[str] = Field(default_factory=list)
     dimensions: list[str] = Field(default_factory=list)

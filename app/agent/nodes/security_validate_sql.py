@@ -2,6 +2,7 @@ from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
 from app.agent.error_policy import classify_retryable_error
+from app.agent.metric_contracts import metric_contract_error, selected_contracts
 from app.agent.state import DataAgentState
 from app.config.app_config import app_config
 from app.core.exceptions import SQLSecurityError
@@ -65,6 +66,16 @@ async def security_validate_sql(state: DataAgentState, runtime: Runtime[DataAgen
                         "denied_resource": access_result.denied_resource,
                     },
                 )
+        contract_issue = metric_contract_error(
+            validation.normalized_sql, selected_contracts(state.get("query_plan", {}).get("metrics", [])), dialect
+        )
+        if contract_issue:
+            return {
+                "normalized_sql": validation.normalized_sql,
+                "error": contract_issue,
+                "error_code": "SQL_METRIC_CONTRACT_FAILED",
+                "retryable": True,
+            }
         logger.info(
             f"sql security validated tables={validation.referenced_tables} "
             f"has_limit={validation.has_limit} sql_length={len(validation.normalized_sql)}"

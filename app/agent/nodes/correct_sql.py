@@ -3,6 +3,7 @@ from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
 from app.agent.knowledge import expand_examples
+from app.agent.metric_contracts import plan_with_contracts
 from app.agent.nodes._sql_output import invoke_sql_gateway, sql_format_instructions
 from app.agent.state import DataAgentState
 from app.core.logging import logger
@@ -20,7 +21,9 @@ async def correct_sql(state: DataAgentState, runtime: Runtime[DataAgentContext])
             "reference_examples": yaml.safe_dump(expand_examples(state), allow_unicode=True, sort_keys=False),
             "table_infos": yaml.dump(state.get("table_infos", []), allow_unicode=True, sort_keys=False),
             "metric_infos": yaml.dump(state.get("metric_infos", []), allow_unicode=True, sort_keys=False),
-            "query_plan": yaml.dump(state.get("query_plan", {}), allow_unicode=True, sort_keys=False),
+            "query_plan": yaml.dump(
+                plan_with_contracts(state.get("query_plan", {})), allow_unicode=True, sort_keys=False
+            ),
             "date_info": yaml.dump(state.get("date_info", {}), allow_unicode=True, sort_keys=False),
             "db_info": yaml.dump(state.get("db_info", {}), allow_unicode=True, sort_keys=False),
             "sql": state.get("normalized_sql") or state.get("sql", ""),

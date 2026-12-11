@@ -147,6 +147,8 @@ class AgentConfig:
     reject_on_cost_error: bool = False
     expose_trace_to_client: bool = False
     log_full_sql: bool = False
+    metric_contracts: dict[str, str] = field(default_factory=dict)
+    metric_many_to_one_joins: dict[str, str] = field(default_factory=dict)
     banned_sql_functions: list[str] = field(default_factory=lambda: sorted(BANNED_FUNCTIONS))
     candidate_ranking: CandidateRankingConfig = field(default_factory=lambda: CandidateRankingConfig())
 

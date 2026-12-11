@@ -112,6 +112,14 @@ agent:
   reject_on_cost_error: false
   expose_trace_to_client: false
   log_full_sql: false
+  metric_contracts:
+    GMV: SELECT SUM(fact_order.order_amount) FROM fact_order
+    AOV: SELECT AVG(fact_order.order_amount) FROM fact_order
+  metric_many_to_one_joins:
+    fact_order.region_id: dim_region.region_id
+    fact_order.customer_id: dim_customer.customer_id
+    fact_order.product_id: dim_product.product_id
+    fact_order.date_id: dim_date.date_id
   candidate_ranking:
     enabled: true
     deterministic_top_k_tables: 12

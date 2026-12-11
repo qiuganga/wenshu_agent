@@ -10,6 +10,7 @@ from app.api.schemas.query_schema import QueryRequest
 from app.core.telemetry import telemetry_manager
 from app.evaluation.answer_metrics import evaluate_answer
 from app.evaluation.dataset import EvaluationDataset
+from app.evaluation.grounding import grounding_metrics, physical_tables
 from app.evaluation.judge import JudgeInput, RuleJudge
 from app.evaluation.rag_metrics import evaluate_retrieval
 from app.evaluation.report import EvaluationCaseResult, EvaluationReport
@@ -53,6 +54,17 @@ class EvaluationRunner:
         action = final_payload.get("action", "answer") if final_payload else None
         scores = {"action_accuracy": float(action == case.expected_action)}
         actual_sql = str(final_payload.get("normalized_sql") or "") or None
+        shown = _event_tables(events, "evaluation_schema", "shown_tables")
+        if shown is not None:
+            scores.update(
+                grounding_metrics(
+                    expected=case.expected_tables or physical_tables(case.expected_sql, "mysql") or (),
+                    shown=shown,
+                    referenced=physical_tables(actual_sql, "mysql")
+                    if actual_sql
+                    else _event_tables(events, "sql_validated", "referenced_tables"),
+                )
+            )
         retrieved = _retrieved_docs(events)
         for metric in evaluate_sql(
             SQLEvaluationInput(
@@ -93,6 +105,15 @@ class EvaluationRunner:
             error_code=error_code,
             metadata={"event_count": len(events), "action": action, "expected_action": case.expected_action},
         )
+
+
+def _event_tables(events: list[dict[str, Any]], kind: str, key: str) -> list[str] | None:
+    for event in reversed(events):
+        if event.get("event") == kind and isinstance(data := event.get("data"), dict):
+            value = data.get(key)
+            if isinstance(value, list):
+                return [table for table in value if isinstance(table, str)]
+    return None
 
 
 def _parse_sse(chunks: list[str]) -> list[dict[str, Any]]:

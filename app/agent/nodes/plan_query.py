@@ -5,6 +5,7 @@ from langchain_core.output_parsers import PydanticOutputParser
 from langchain_core.prompts import PromptTemplate
 from langgraph.runtime import Runtime
 
+from app.agent.clarification import contrastive_choices
 from app.agent.context import DataAgentContext
 from app.agent.knowledge import discover_examples
 from app.agent.schemas.query_plan import QueryPlan
@@ -59,7 +60,14 @@ async def respond_without_sql(state: DataAgentState, runtime: Runtime[DataAgentC
     answer = (
         questions[plan.clarification_topic] if plan.action == "ask" else "当前可用数据不足以回答这个问题，未执行 SQL。"
     )
+    choices = contrastive_choices(plan, state, (runtime.context or {}).get("security_context"))
+    extra = {}
+    if choices:
+        topic, labels = choices
+        prompt = "你希望按哪个指标计算" if topic == "metric" else "你要查询哪个时间段"
+        answer = f"{prompt}：{'、'.join(labels)}？请补充后重新提交完整问题。"
+        extra = {"clarification_topic": topic, "clarification_options": labels}
     runtime.stream_writer(
-        {"event": "result", "node": "respond_without_sql", "action": plan.action, "final_answer": answer}
+        {"event": "result", "node": "respond_without_sql", "action": plan.action, "final_answer": answer, **extra}
     )
     return {"final_answer": answer}

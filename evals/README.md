@@ -30,7 +30,7 @@ question/action/SQL labels, and independently recorded predictions:
 
 ```powershell
 uv run python -m evals.verified --suite cases.json --predictions predictions.json --snapshot fixture.sqlite --output current.json
-uv run python -m evals.verified --suite cases.json --predictions predictions.json --snapshot fixture.sqlite --baseline baseline.json
+uv run python -m evals.verified --suite cases.json --predictions predictions.json --snapshot fixture.sqlite --snapshot counterexample.sqlite
 ```
 
 The [example labels](verified_cases.json) use `answer`, `ask`, and `refuse`
@@ -45,11 +45,25 @@ record predictions without showing the model the gold SQL. In-process
 case and whitespace normalization and bypasses the query cache. Keep
 paraphrases of suite questions out of the example library as well. When
 recording predictions elsewhere, enforce the holdout there. For verified
-execution, supply SQLite-compatible SQL and a finalized snapshot with no
-unmerged WAL. The report compares full bounded results (including duplicates,
-and order when gold SQL orders rows) and lists case IDs that regressed.
-Comparison requires the same dataset and snapshot hashes. A failing case
+execution, supply SQLite-compatible SQL and finalized snapshots with no
+unmerged WAL. Following [Distilled Test Suites](https://arxiv.org/abs/2010.02840),
+repeat `--snapshot` to catch accidental matches with independent fixtures.
+Each answer must match on every snapshot; `snapshot_result_matches` follows
+argument order. Consensus metrics report the worst signal across snapshots.
+Append `--baseline baseline.json` to list case IDs that regressed; comparison
+requires the same dataset and ordered snapshot hashes. A failing case
 causes a nonzero exit; verification time is not online model latency.
+
+For retrieval diagnosis, record `shown_tables` per prediction from the actual
+generator prompt context. Inspired by
+[Credit Without Context](https://arxiv.org/abs/2612.11688), the report separates
+required-table recall, out-of-context references, and result matches that also
+use only shown tables. This is the table-level check, not the paper's
+identifier rekeying or literal check. Grounded result accuracy only covers cases
+with supplied context, so read it with `grounding_case_count`. An explicit empty
+list means no tables were shown; an omitted list means the evidence is unknown.
+The in-process evaluator captures the generator's selected tables without
+enabling public SQL exposure.
 
 [Example predictions](demo_predictions.json) can optionally include 2 to 16
 independently sampled SQL attempts (`null` for failures). The offline report

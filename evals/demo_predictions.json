@@ -1,5 +1,5 @@
 {
-  "total":{"action":"answer","sql":"select sum(amount) from sales","samples":["select sum(amount) from sales","SELECT SUM(amount) FROM sales WHERE amount > 0","SELECT AVG(amount) FROM sales"]},
+  "total":{"action":"answer","sql":"select sum(amount) from sales","shown_tables":["sales"],"samples":["select sum(amount) from sales","SELECT SUM(amount) FROM sales WHERE amount > 0","SELECT AVG(amount) FROM sales"]},
   "ambiguous":{"action":"ask"},
   "missing":{"action":"refuse"}
 }

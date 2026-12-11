@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.agent.knowledge import evaluation_active, knowledge_version
+from app.agent.metric_contracts import metric_rules_version
 from app.cache.exact_cache import ExactCache
 from app.cache.key_builder import CacheKeyBuilder, permission_scope_hash
 from app.cache.lease import CacheLease
@@ -107,7 +108,7 @@ class QueryCacheService:
             )
         except Exception:
             prompt_hash = ""
-        workspace_version = knowledge_version()
+        workspace_version = ":".join(filter(None, (knowledge_version(), metric_rules_version())))
         scope = CacheScope(
             tenant_id=tenant_id or "default",
             user_id=user_id or "anonymous",
