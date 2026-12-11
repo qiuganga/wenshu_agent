@@ -32,6 +32,34 @@ uses cosine distance in collection creation.
 
 Embedding vectors are never written to State, checkpoints, logs, telemetry, or SSE.
 
+## Adaptive Table Selection
+
+The hybrid path adapts [ElbowHop](https://arxiv.org/abs/2611.20979) to the existing
+column index. It uses the best recalled column score per table, **not** a new
+embedding of every table in the warehouse. Two smoothed score curves determine
+a per-query vector cutoff; lexical, alias, value and metric evidence can keep a
+table below it. Unscored candidates are not discarded, and flat or absent scores
+use the existing hybrid ranking. The deterministic top-k remains a hard ceiling.
+
+After reranking, any remaining slots in `max_selected_tables` can hold one-hop
+neighbors from explicitly configured foreign keys. Either direction is valid;
+a neighbor linked to more distinct selected tables takes priority. Only approved
+join keys and their join targets are added to the schema. No name-based guessing,
+recursive traversal, new model call, or live warehouse schema scan is involved.
+
+Under `agent.candidate_ranking`:
+
+- `adaptive_table_retrieval: false` restores the previous shortlist and disables expansion.
+- `elbow_alpha: 1.0` is the default; smaller values generally narrow the vector pool.
+- `foreign_keys: {}` disables expansion independently. Populate it with verified
+  `database.source_table.source_column: target_table.target_column` mappings
+  for the same database; the example config provides the demo warehouse mappings.
+
+For evaluation, compare the two settings on the same labeled questions with the
+same selection caps and a cold cache. Measure required-table recall, candidate
+count and SQL execution accuracy separately; the paper's benchmark gains are not
+measurements on this project.
+
 ## Deterministic Features
 
 Table scoring uses:

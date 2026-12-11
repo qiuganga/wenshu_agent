@@ -57,7 +57,8 @@ async def merge_retrieved_info(state: DataAgentState, runtime: Runtime[DataAgent
         table = await meta_mysql_repository.get_table_info_by_id(table_id)
         if table is None:
             continue
-        table_vector_scores_by_name[table.name] = table_vector_scores_by_id.get(table_id, 0.0)
+        if table_id in table_vector_scores_by_id:
+            table_vector_scores_by_name[table.name] = table_vector_scores_by_id[table_id]
         table_infos.append(
             TableInfoState(
                 name=table.name,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -171,6 +172,9 @@ class CandidateRankingPenaltiesConfig:
 @dataclass
 class CandidateRankingConfig:
     enabled: bool = True
+    adaptive_table_retrieval: bool = True
+    elbow_alpha: float = 1.0
+    foreign_keys: dict[str, str] = field(default_factory=dict)
     deterministic_top_k_tables: int = 12
     deterministic_top_k_metrics: int = 12
     max_selected_tables: int = 6
@@ -458,6 +462,11 @@ def validate_runtime_config(config: AppConfig = app_config) -> None:
     if config.agent.token_batch_chars <= 0:
         raise ValueError("agent.token_batch_chars must be greater than 0")
     ranking = config.agent.candidate_ranking
+    if not math.isfinite(ranking.elbow_alpha) or ranking.elbow_alpha <= 0:
+        raise ValueError("agent.candidate_ranking.elbow_alpha must be finite and positive")
+    for source, target in ranking.foreign_keys.items():
+        if source.count(".") != 2 or target.count(".") != 1 or not all(source.split(".") + target.split(".")):
+            raise ValueError("foreign_keys expects database.table.column -> table.column")
     if ranking.deterministic_top_k_tables <= 0:
         raise ValueError("agent.candidate_ranking.deterministic_top_k_tables must be greater than 0")
     if ranking.deterministic_top_k_metrics <= 0:

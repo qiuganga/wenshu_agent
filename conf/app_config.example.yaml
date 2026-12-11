@@ -115,6 +115,13 @@ agent:
   candidate_ranking:
     enabled: true
     deterministic_top_k_tables: 12
+    adaptive_table_retrieval: true
+    elbow_alpha: 1.0
+    foreign_keys:
+      dw.fact_order.region_id: dim_region.region_id
+      dw.fact_order.product_id: dim_product.product_id
+      dw.fact_order.customer_id: dim_customer.customer_id
+      dw.fact_order.date_id: dim_date.date_id
     deterministic_top_k_metrics: 12
     max_selected_tables: 6
     max_selected_metrics: 6

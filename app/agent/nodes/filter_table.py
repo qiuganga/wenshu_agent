@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from typing import Any
 
@@ -12,7 +13,9 @@ from pydantic import ValidationError
 
 from app.agent.context import DataAgentContext
 from app.agent.ranking.coverage import CandidateSetCoverageCalculator
+from app.agent.ranking.elbow import elbow_threshold
 from app.agent.ranking.feature_extractor import QueryRequirementExtractor
+from app.agent.ranking.fk_expansion import expand_one_hop
 from app.agent.ranking.models import RankingPenalties, RankingWeights
 from app.agent.ranking.reranker import CandidateRerankResult, constrained_table_selection
 from app.agent.ranking.table_ranker import DeterministicTableRanker
@@ -80,7 +83,7 @@ async def filter_table(state: DataAgentState, runtime: Runtime[DataAgentContext]
     table_infos = state.get("table_infos", [])
     ranking_config = app_config.agent.candidate_ranking
     if ranking_config.enabled and hasattr(llm, "ainvoke_structured"):
-        return await _rank_and_filter_tables(state, query, table_infos)
+        return await _rank_and_filter_tables(state, query, table_infos, runtime)
 
     prompt = PromptTemplate(
         template=load_prompt("filter_table_info"),
@@ -105,6 +108,7 @@ async def _rank_and_filter_tables(
     state: DataAgentState,
     query: str,
     table_infos: list[TableInfoState],
+    runtime: Runtime[DataAgentContext],
 ) -> dict[str, Any]:
     ranking_config = app_config.agent.candidate_ranking
     started = time.perf_counter()
@@ -132,6 +136,33 @@ async def _rank_and_filter_tables(
         {"candidate_count": len(table_infos), "score_version": "v1"},
     ):
         ranked = DeterministicTableRanker(weights=weights, penalties=penalties).rank(state, requirements, table_infos)
+    cutoff = None
+    if ranking_config.adaptive_table_retrieval:
+        raw_scores = state.get("table_vector_scores", {})
+        scored = {
+            f.table_name: raw_scores[f.table_name]
+            for f in ranked
+            if math.isfinite(raw_scores.get(f.table_name, math.nan))
+        }
+        if len(set(scored.values())) > 1:
+            cutoff = elbow_threshold(list(scored.values()), ranking_config.elbow_alpha)
+            evidence_tables = {
+                column.rsplit(".", 1)[0]
+                for metric in state.get("metric_infos", [])
+                for column in metric.get("relevant_columns", [])
+            }
+            # Recalled column names alone are not independent evidence: every vector hit has one.
+            ranked = [
+                f
+                for f in ranked
+                if f.table_name not in scored
+                or scored[f.table_name] >= cutoff
+                or f.lexical_match_score
+                or f.alias_match_score
+                or f.metric_support_score
+                or f.value_match_score
+                or f.table_name in evidence_tables
+            ]
     deterministic_top = ranked[: ranking_config.deterministic_top_k_tables]
     coverage = CandidateSetCoverageCalculator().greedy_cover(
         ranked_features=deterministic_top,
@@ -141,6 +172,8 @@ async def _rank_and_filter_tables(
     deterministic_names = coverage.selected_tables or [feature.table_name for feature in deterministic_top]
     selection_source = "deterministic"
     reason_codes = list(coverage.reason_codes)
+    if cutoff is not None:
+        reason_codes.append("ADAPTIVE_VECTOR_CUTOFF")
     if ranking_config.llm_rerank_enabled and deterministic_names:
         try:
             telemetry_manager.increment_counter("candidate_rerank_total", attributes={"selection_source": "table"})
@@ -183,6 +216,19 @@ async def _rank_and_filter_tables(
         selected_order = deterministic_names[: ranking_config.max_selected_tables]
     table_by_name = {table.get("name", ""): table for table in table_infos if table.get("name")}
     filtered = [table_by_name[name] for name in selected_order if name in table_by_name]
+    neighbors: list[TableInfoState] = []
+    slots = ranking_config.max_selected_tables - len(filtered)
+    if filtered and slots > 0 and ranking_config.adaptive_table_retrieval and ranking_config.foreign_keys:
+        neighbors = await expand_one_hop(
+            filtered,
+            foreign_keys=ranking_config.foreign_keys,
+            database=app_config.db_dw.database,
+            context=runtime.context,
+            limit=slots,
+        )
+        filtered.extend(neighbors)
+        if neighbors:
+            reason_codes.append("FK_ONE_HOP")
     score_summaries = [feature.safe_summary() for feature in deterministic_top]
     telemetry_manager.increment_counter("candidate_ranking_total", attributes={"selection_source": selection_source})
     telemetry_manager.record_histogram(
@@ -217,5 +263,6 @@ async def _rank_and_filter_tables(
             "connected": True,
             "total_relationship_cost": coverage.total_relationship_cost,
             "bridge_tables": coverage.bridge_tables,
+            "fk_neighbors": [t["name"] for t in neighbors],
         },
     }
