@@ -66,6 +66,7 @@ class DataAgentState(TypedDict, total=False):
     uncovered_requirement_count: int
     relationship_summary: dict[str, Any]
     query_plan: dict[str, Any]
+    knowledge_example_menu: list[dict[str, Any]]
     date_info: DateInfoState
     db_info: DBInfoState
     sql: str

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from app.agent.knowledge import knowledge_version
 from app.cache.exact_cache import ExactCache
 from app.cache.key_builder import CacheKeyBuilder, permission_scope_hash
 from app.cache.lease import CacheLease
@@ -104,6 +105,7 @@ class QueryCacheService:
             prompt_hash = prompt_template_manager.metadata("interpret_result").template_hash
         except Exception:
             prompt_hash = ""
+        workspace_version = knowledge_version()
         scope = CacheScope(
             tenant_id=tenant_id or "default",
             user_id=user_id or "anonymous",
@@ -115,7 +117,11 @@ class QueryCacheService:
             prompt_name="interpret_result",
             prompt_version=app_config.prompt.default_version,
             prompt_template_hash=prompt_hash,
-            data_version=app_config.cache.data_version,
+            data_version=(
+                f"{app_config.cache.data_version}:{workspace_version}"
+                if workspace_version
+                else app_config.cache.data_version
+            ),
             cache_namespace_version=app_config.cache.namespace_version,
         )
         return self.key_builder.identity(query, scope)

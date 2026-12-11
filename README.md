@@ -263,6 +263,36 @@ curl -N -X POST http://127.0.0.1:8000/api/v1/query \
   -d '{"query":"按地区统计去年的销售额","max_rows":100}'
 ```
 
+## 参考知识的两阶段访问
+
+参考 [RubikSQL-HB](https://arxiv.org/abs/2611.32772) 的两阶段示例接口，
+规划阶段只读取参考问题、ID 和 SQL 长度；计划最多选择两个 ID，
+生成和纠错阶段才展开选中的 SQL。展开时重新核对当前数据库、租户、
+候选表与字段；知识只提供参考，不扩大执行权限，也不绕过 SQL 安全校验。
+
+管理员可在 `conf/sql_examples.yaml` 中维护已审核的参考查询：
+
+```yaml
+examples:
+  - database: dw
+    tenant: default
+    question: 按地区统计销售额
+    sql: >-
+      SELECT r.region_name, SUM(o.order_amount) AS sales
+      FROM fact_order AS o JOIN dim_region AS r ON o.region_id = r.region_id
+      GROUP BY r.region_name
+```
+
+知识文件默认是空的，未配置时不添加参考 SQL，也不增加模型调用。
+配置示例仅用于说明文件格式，不是线上已验证查询。
+文件上限 1 MiB、1000 条记录；目录最多 8 项，单条 SQL 最多 4000 字符。
+当前实现使用进程内缓存，更新知识文件后应重启全部 worker；
+知识内容摘要参与答案缓存版本，防止新知识复用旧答案。
+不得将评测集标准答案或未经审核的用户查询自动写入该文件。
+
+本次实现是论文接口设计的局部落地，尚未实现其多候选 Judge、
+实时数据库调查和风险门控 Reviewer，也未复现论文的 BIRD 准确率。
+
 ## 健康检查
 
 ```http

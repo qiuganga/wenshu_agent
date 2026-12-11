@@ -2,6 +2,7 @@ import yaml
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
+from app.agent.knowledge import expand_examples
 from app.agent.nodes._sql_output import invoke_sql_gateway, sql_format_instructions
 from app.agent.state import DataAgentState
 from app.core.logging import logger
@@ -15,6 +16,7 @@ async def generate_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]
         "generate_sql",
         {
             "query": state["query"],
+            "reference_examples": yaml.safe_dump(expand_examples(state), allow_unicode=True, sort_keys=False),
             "query_plan": yaml.dump(state.get("query_plan", {}), allow_unicode=True, sort_keys=False),
             "table_infos": yaml.dump(state.get("table_infos", []), allow_unicode=True, sort_keys=False),
             "metric_infos": yaml.dump(state.get("metric_infos", []), allow_unicode=True, sort_keys=False),
