@@ -64,6 +64,7 @@ jobs:
           python-version-file: .python-version
       - run: uv sync --frozen
       - run: uv run python -m evals.run_evaluation --smoke
+      - run: uv run python -m evals.verified --demo
 
   security:
     runs-on: ubuntu-latest

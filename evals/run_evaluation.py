@@ -71,8 +71,6 @@ def evaluate_case(case: EvalCase) -> dict:
     sql = fake_sql(case.question)
     parse_ok = False
     security_ok = False
-    execution_ok = False
-    result_ok = True
     referenced_tables: set[str] = set()
     referenced_columns: set[str] = set()
     try:
@@ -80,12 +78,11 @@ def evaluate_case(case: EvalCase) -> dict:
         validation = validate_readonly_sql(limited, ALLOWED_TABLES, ALLOWED_COLUMNS)
         parse_ok = True
         security_ok = True
-        execution_ok = True
         referenced_tables = set(validation.referenced_tables)
         for columns in validation.referenced_columns.values():
             referenced_columns.update(columns)
     except Exception:
-        result_ok = False
+        pass
     table_recall, table_precision = score_set(case.expected_tables, referenced_tables)
     column_recall, column_precision = score_set([c.split(".")[-1] for c in case.expected_columns], referenced_columns)
     contains_ok = all(fragment.lower() in sql.lower() for fragment in case.expected_sql_contains)
@@ -96,12 +93,8 @@ def evaluate_case(case: EvalCase) -> dict:
         "table_precision": table_precision,
         "column_recall": column_recall,
         "column_precision": column_precision,
-        "metric_accuracy": 1.0 if case.expected_metrics else 1.0,
         "sql_parse_success_rate": 1.0 if parse_ok else 0.0,
         "sql_security_pass_rate": 1.0 if security_ok and contains_ok and not_contains_ok else 0.0,
-        "sql_execution_success_rate": 1.0 if execution_ok else 0.0,
-        "result_accuracy": 1.0 if result_ok else 0.0,
-        "correction_success_rate": 1.0,
         "latency_ms": int((time.perf_counter() - started) * 1000),
         "retry_count": retry_count,
     }
@@ -124,12 +117,8 @@ def main() -> int:
         table_precision=average(rows, "table_precision"),
         column_recall=average(rows, "column_recall"),
         column_precision=average(rows, "column_precision"),
-        metric_accuracy=average(rows, "metric_accuracy"),
         sql_parse_success_rate=average(rows, "sql_parse_success_rate"),
         sql_security_pass_rate=average(rows, "sql_security_pass_rate"),
-        sql_execution_success_rate=average(rows, "sql_execution_success_rate"),
-        result_accuracy=average(rows, "result_accuracy"),
-        correction_success_rate=average(rows, "correction_success_rate"),
         average_latency_ms=average(rows, "latency_ms"),
         average_retry_count=average(rows, "retry_count"),
     )

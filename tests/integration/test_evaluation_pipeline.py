@@ -70,3 +70,21 @@ async def test_evaluation_runner_records_failed_case_without_sensitive_payload()
     assert payload["success_rate"] == 0.0
     assert payload["cases"][0]["error_code"] == "SQL_SECURITY_FAILED"
     assert "raw_result" not in json.dumps(payload, ensure_ascii=False)
+
+
+async def test_evaluation_runner_holds_out_entire_suite_and_scores_ask():
+    from app.agent.knowledge import evaluation_active
+
+    class ClarifyingService:
+        async def query(self, query_request):
+            assert evaluation_active()
+            yield 'data: {"event":"result","data":{"action":"ask","final_answer":"Which metric?"}}\n\n'
+            yield 'data: {"event":"done"}\n\n'
+
+    dataset = EvaluationDataset("v1", [EvaluationCase("case", "Best product?", expected_action="ask")], "hash")
+    case = (await EvaluationRunner(ClarifyingService()).run(dataset)).cases[0]
+    assert case.success
+    assert case.scores["action_accuracy"] == 1
+    assert case.scores["sql_execution_success"] == 0
+    assert "result_match" not in case.scores
+    assert not evaluation_active()

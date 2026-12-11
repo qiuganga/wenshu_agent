@@ -1,0 +1,8 @@
+{
+  "dataset_version": "sales-v1",
+  "cases": [
+    {"id":"total","question":"Total booked sales amount?","expected_sql":"SELECT SUM(amount) FROM sales"},
+    {"id":"ambiguous","question":"Which performed better?","expected_action":"ask"},
+    {"id":"missing","question":"What was the humidity at checkout?","expected_action":"refuse"}
+  ]
+}

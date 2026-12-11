@@ -24,7 +24,7 @@ from app.agent.nodes.filter_table import filter_table
 from app.agent.nodes.generate_sql import generate_sql
 from app.agent.nodes.interpret_result import interpret_result
 from app.agent.nodes.merge_retrieved_info import merge_retrieved_info
-from app.agent.nodes.plan_query import plan_query
+from app.agent.nodes.plan_query import plan_query, respond_without_sql
 from app.agent.nodes.recall_column import recall_column
 from app.agent.nodes.recall_metric import recall_metric
 from app.agent.nodes.recall_value import recall_value
@@ -196,7 +196,10 @@ def build_agent_graph(nodes: AgentNodes | None = None):
         "add_extra_context",
         _with_budget_guard(active_nodes.add_extra_context, "add_extra_context", "plan_query"),
     )
-    graph_builder.add_node("plan_query", _with_budget_guard(active_nodes.plan_query, "plan_query", "generate_sql"))
+    graph_builder.add_node("plan_query", _with_budget_guard(active_nodes.plan_query, "plan_query"))
+    graph_builder.add_node(
+        "respond_without_sql", _with_budget_guard(respond_without_sql, "respond_without_sql", "__end__")
+    )
     graph_builder.add_node(
         "generate_sql",
         _with_budget_guard(active_nodes.generate_sql, "generate_sql", "security_validate_sql"),
@@ -243,7 +246,14 @@ def build_agent_graph(nodes: AgentNodes | None = None):
     graph_builder.add_edge("filter_table", "add_extra_context")
     graph_builder.add_edge("filter_metric", "add_extra_context")
     graph_builder.add_edge("add_extra_context", "plan_query")
-    graph_builder.add_edge("plan_query", "generate_sql")
+    graph_builder.add_conditional_edges(
+        "plan_query",
+        lambda state: (
+            "generate_sql" if state.get("query_plan", {}).get("action", "answer") == "answer" else "respond_without_sql"
+        ),
+        ["generate_sql", "respond_without_sql"],
+    )
+    graph_builder.add_edge("respond_without_sql", END)
     graph_builder.add_edge("generate_sql", "security_validate_sql")
 
     graph_builder.add_conditional_edges(

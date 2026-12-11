@@ -22,11 +22,11 @@ class EvalReport(BaseModel):
     table_precision: float
     column_recall: float
     column_precision: float
-    metric_accuracy: float
+    metric_accuracy: float | None = None
     sql_parse_success_rate: float
     sql_security_pass_rate: float
-    sql_execution_success_rate: float
-    result_accuracy: float
-    correction_success_rate: float
+    sql_execution_success_rate: float | None = None
+    result_accuracy: float | None = None
+    correction_success_rate: float | None = None
     average_latency_ms: float
     average_retry_count: float

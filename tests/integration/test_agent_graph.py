@@ -182,3 +182,16 @@ async def test_guarded_nodes_receive_runtime_context():
 def test_production_graph_imports_and_compiles():
     assert graph is not None
     assert build_agent_graph() is not None
+
+
+@pytest.mark.parametrize("action", ["ask", "refuse"])
+async def test_non_answer_plan_exits_without_sql(action):
+    from dataclasses import replace
+
+    nodes = replace(fake_nodes(), plan_query=node("plan_query", query_plan={"action": action}))
+    events = [event async for event in build_agent_graph(nodes).astream({}, stream_mode=["custom", "updates"])]
+    result = [event for mode, event in events if mode == "custom" and event["event"] == "result"]
+    assert result[0]["action"] == action
+    assert result[0]["final_answer"]
+    assert "normalized_sql" not in result[0]
+    assert not any(mode == "updates" and "generate_sql" in update for mode, update in events)

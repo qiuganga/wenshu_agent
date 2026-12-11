@@ -5,6 +5,8 @@
 2. 只能引用候选指标中的指标。
 3. 不要编造表、字段或指标。
 4. 输出必须符合格式说明。
+5. 每次选择 action：若数据和口径足以回答，选 answer；若用户补充一个关键条件即可消除实质歧义，选 ask 并标出 clarification_topic；若所需事实无法从候选数据得到，选 refuse。不能用 assumptions 替用户选择会改变答案的口径，也不要仅因缺少可选筛选条件就追问。
+6. 例如，“业绩最好的是谁”且有多个业绩指标时，ask/metric；已有指标定义的“各地区销售额”可直接 answer。ask 或 refuse 时不要选择参考样例或输出 SQL。
 
 {format_instructions}
 

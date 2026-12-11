@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
 class QueryPlan(BaseModel):
+    action: Literal["answer", "ask", "refuse"] = "answer"
+    clarification_topic: Literal["metric", "period", "comparison", "entity", "scope"] = "scope"
     intent: str = ""
     tables: list[str] = Field(default_factory=list)
     dimensions: list[str] = Field(default_factory=list)

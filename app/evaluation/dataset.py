@@ -20,6 +20,11 @@ class EvaluationCase:
     expected_tools: list[str] = field(default_factory=list)
     expected_retrieval: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    expected_action: str = "answer"
+
+    def __post_init__(self) -> None:
+        if self.expected_action not in {"answer", "ask", "refuse"}:
+            raise ValueError("expected_action must be answer, ask or refuse")
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> EvaluationCase:
@@ -33,6 +38,7 @@ class EvaluationCase:
             expected_tools=_string_list(payload.get("expected_tools") or payload.get("expected_tool")),
             expected_retrieval=_string_list(payload.get("expected_retrieval")),
             metadata=dict(payload.get("metadata", {})),
+            expected_action=str(payload.get("expected_action", "answer")),
         )
 
     def to_safe_dict(self) -> dict[str, Any]:
@@ -40,6 +46,7 @@ class EvaluationCase:
             "id": self.id,
             "question_hash": _hash_text(self.question),
             "has_expected_sql": self.expected_sql is not None,
+            "expected_action": self.expected_action,
             "has_expected_answer": self.expected_answer is not None,
             "expected_tables": list(self.expected_tables),
             "expected_tools": list(self.expected_tools),
@@ -69,7 +76,9 @@ def load_evaluation_dataset(path: str | Path) -> EvaluationDataset:
             version = str(raw.get("dataset_version", "unknown"))
             payloads = list(raw.get("cases", []))
     cases = [EvaluationCase.from_dict(payload) for payload in payloads]
-    digest_payload = json.dumps([case.to_safe_dict() for case in cases], ensure_ascii=False, sort_keys=True)
+    if len({case.id for case in cases}) != len(cases):
+        raise ValueError("duplicate case id")
+    digest_payload = json.dumps(payloads, ensure_ascii=False, sort_keys=True)
     return EvaluationDataset(version=version, cases=cases, dataset_hash=_hash_text(f"{version}:{digest_payload}"))
 
 

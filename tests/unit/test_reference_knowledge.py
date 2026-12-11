@@ -114,6 +114,18 @@ def test_loader_validates_file_and_missing_file_is_empty(monkeypatch, tmp_path):
         knowledge.load_examples.cache_clear()
 
 
+def test_holdout_excludes_expansion_and_restores_scope(example):
+    current = state()
+    current["knowledge_example_menu"] = knowledge.discover_examples(current)
+    current["query_plan"] = {"reference_example_ids": [example.reference_id]}
+    with knowledge.hold_out_questions(["  TOTAL   SALES  "]):
+        assert knowledge.evaluation_active()
+        assert knowledge.discover_examples(current) == []
+        assert knowledge.expand_examples(current) == []
+    assert not knowledge.evaluation_active()
+    assert len(knowledge.expand_examples(current)) == 1
+
+
 @pytest.mark.asyncio
 async def test_plan_selects_menu_then_generation_and_correction_expand(monkeypatch, example):
     import app.agent.nodes.correct_sql as correction

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
@@ -13,6 +16,24 @@ from app.agent.state import DataAgentState
 from app.config.app_config import app_config
 
 KNOWLEDGE_PATH = Path(__file__).resolve().parents[2] / "conf" / "sql_examples.yaml"
+_held_out: ContextVar[frozenset[str] | None] = ContextVar("held_out_questions", default=None)
+
+
+def _question_key(question: str) -> str:
+    return " ".join(question.casefold().split())
+
+
+@contextmanager
+def hold_out_questions(questions: Iterable[str]) -> Iterator[None]:
+    previous = _held_out.set(frozenset(map(_question_key, questions)))
+    try:
+        yield
+    finally:
+        _held_out.reset(previous)
+
+
+def evaluation_active() -> bool:
+    return _held_out.get() is not None
 
 
 class ReferenceExample(BaseModel):
@@ -64,6 +85,8 @@ def eligible_examples(state: DataAgentState) -> dict[str, ReferenceExample]:
     allowed_columns = set().union(*tables.values()) if tables else set()
     eligible = {}
     for example in load_examples():
+        if _question_key(example.question) in (_held_out.get() or ()):
+            continue
         if example.database != app_config.db_dw.database or example.tenant != tenant:
             continue
         try:

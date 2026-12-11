@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import time
 from typing import Any
+from uuid import uuid4
 
+from app.agent.knowledge import hold_out_questions
 from app.api.schemas.query_schema import QueryRequest
 from app.core.telemetry import telemetry_manager
 from app.evaluation.answer_metrics import evaluate_answer
@@ -23,11 +25,14 @@ class EvaluationRunner:
 
     async def run(self, dataset: EvaluationDataset) -> EvaluationReport:
         results: list[EvaluationCaseResult] = []
-        with telemetry_manager.span("evaluation.run", {"candidate_count": len(dataset.cases)}):
+        with (
+            hold_out_questions(c.question for c in dataset.cases),
+            telemetry_manager.span("evaluation.run", {"candidate_count": len(dataset.cases)}),
+        ):
             for case in dataset.cases:
                 started = time.perf_counter()
                 with telemetry_manager.span("evaluation.case", {"resource": case.id}):
-                    events = await self._run_case(case.question, case.id)
+                    events = await self._run_case(case.question)
                 latency_ms = int((time.perf_counter() - started) * 1000)
                 result = self._evaluate_case(case, events, latency_ms)
                 telemetry_manager.record_histogram("evaluation_score", _mean(result.scores.values()))
@@ -36,13 +41,17 @@ class EvaluationRunner:
                 results.append(result)
         return EvaluationReport(dataset.version, dataset.dataset_hash, results)
 
-    async def _run_case(self, question: str, case_id: str) -> list[dict[str, Any]]:
-        chunks = [chunk async for chunk in self.query_service.query(QueryRequest(query=question, request_id=case_id))]
+    async def _run_case(self, question: str) -> list[dict[str, Any]]:
+        chunks = [
+            chunk
+            async for chunk in self.query_service.query(QueryRequest(query=question, request_id=f"eval-{uuid4().hex}"))
+        ]
         return _parse_sse(chunks)
 
     def _evaluate_case(self, case: Any, events: list[dict[str, Any]], latency_ms: int) -> EvaluationCaseResult:
         final_payload = _final_payload(events)
-        scores = {}
+        action = final_payload.get("action", "answer") if final_payload else None
+        scores = {"action_accuracy": float(action == case.expected_action)}
         actual_sql = str(final_payload.get("normalized_sql") or "") or None
         retrieved = _retrieved_docs(events)
         for metric in evaluate_sql(
@@ -50,7 +59,7 @@ class EvaluationRunner:
                 actual_sql=actual_sql,
                 expected_sql=case.expected_sql,
                 expected_tables=case.expected_tables,
-                execution_success=bool(final_payload.get("final_answer")),
+                execution_success=action == "answer" and "row_count" in final_payload.get("result_summary", {}),
             )
         ):
             scores[metric.name] = metric.bounded().score
@@ -74,7 +83,7 @@ class EvaluationRunner:
         for metric in self.trace_evaluator.evaluate(events):
             scores[metric.name] = metric.bounded().score
         error_code = _error_code(events)
-        success = not error_code and scores.get("trace_success", 0.0) >= 1.0
+        success = not error_code and scores.get("trace_success", 0.0) >= 1.0 and action == case.expected_action
         return EvaluationCaseResult(
             case_id=case.id,
             success=success,
@@ -82,7 +91,7 @@ class EvaluationRunner:
             latency_ms=latency_ms,
             cache_hit=bool(final_payload.get("cache_hit")),
             error_code=error_code,
-            metadata={"event_count": len(events)},
+            metadata={"event_count": len(events), "action": action, "expected_action": case.expected_action},
         )
 
 

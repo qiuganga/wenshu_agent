@@ -443,7 +443,11 @@ class QueryService:
                     node = chunk.get("node")
                     message = chunk.get("message") or chunk.get("stage") or event
                     safe_data = {k: v for k, v in chunk.items() if k not in {"event", "node", "message"}}
-                    if event == "result" and "final_answer" in safe_data:
+                    if (
+                        event == "result"
+                        and "final_answer" in safe_data
+                        and safe_data.get("action", "answer") == "answer"
+                    ):
                         cache_final_payload = dict(safe_data)
                     yield emit(event, message, safe_data or None, node=node)
             except asyncio.CancelledError:

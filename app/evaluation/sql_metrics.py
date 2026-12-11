@@ -30,7 +30,7 @@ def evaluate_sql(value: SQLEvaluationInput) -> list[MetricResult]:
         MetricResult("schema_accuracy", 1.0 if actual_ast is not None else 0.0),
         MetricResult("table_selection_accuracy", ratio_score(actual_tables, expected_tables)),
         MetricResult("column_accuracy", ratio_score(actual_columns, expected_columns)),
-        MetricResult("result_match", 1.0 if value.result_match else 0.0 if value.result_match is False else 1.0),
+        *([MetricResult("result_match", float(value.result_match))] if value.result_match is not None else []),
     ]
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from app.agent.knowledge import knowledge_version
+from app.agent.knowledge import evaluation_active, knowledge_version
 from app.cache.exact_cache import ExactCache
 from app.cache.key_builder import CacheKeyBuilder, permission_scope_hash
 from app.cache.lease import CacheLease
@@ -102,7 +102,9 @@ class QueryCacheService:
     ) -> CacheIdentity:
         prompt_hash = ""
         try:
-            prompt_hash = prompt_template_manager.metadata("interpret_result").template_hash
+            prompt_hash = ":".join(
+                prompt_template_manager.metadata(name).template_hash for name in ("plan_query", "interpret_result")
+            )
         except Exception:
             prompt_hash = ""
         workspace_version = knowledge_version()
@@ -127,7 +129,7 @@ class QueryCacheService:
         return self.key_builder.identity(query, scope)
 
     async def lookup(self, identity: CacheIdentity) -> CacheLookupOutcome:
-        if not self.enabled:
+        if not self.enabled or evaluation_active():
             return CacheLookupOutcome(CacheLookupResult(False, reason="cache_disabled"))
         telemetry_manager.increment_counter("cache_lookup_total", attributes={"cache_type": "all"})
         with telemetry_manager.span(
@@ -145,12 +147,12 @@ class QueryCacheService:
         return CacheLookupOutcome(CacheLookupResult(False, reason="miss"))
 
     async def acquire_lease(self, identity: CacheIdentity) -> str | None:
-        if not self.enabled:
+        if not self.enabled or evaluation_active():
             return None
         return await self.lease.acquire(identity)
 
     async def wait_for_fill(self, identity: CacheIdentity) -> CacheLookupOutcome | None:
-        if not self.enabled:
+        if not self.enabled or evaluation_active():
             return None
         result = await self.lease.wait_for_fill(identity, lambda: self.lookup(identity))
         return result
@@ -166,7 +168,7 @@ class QueryCacheService:
         final_status: str,
         metadata: dict[str, Any],
     ) -> None:
-        if not self.enabled:
+        if not self.enabled or evaluation_active():
             return
         decision = self.policy.can_write(final_status=final_status, payload=payload, metadata=metadata)
         if not decision.allowed:
