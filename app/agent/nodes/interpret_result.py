@@ -1,6 +1,5 @@
 import asyncio
 import json
-import time
 from typing import Any
 
 import yaml
@@ -140,14 +139,15 @@ async def interpret_result(state: DataAgentState, runtime: Runtime[DataAgentCont
 
     fallback_used = False
     try:
-        llm_started_at = time.perf_counter()
+        buffered_chars = 0
         with telemetry_manager.span("llm.interpret_result", {"node_name": "interpret_result"}):
             async for token in _stream_llm_interpretation(state, summary):
                 chunks.append(token)
                 token_buffer.append(token)
-                if sum(len(part) for part in token_buffer) >= app_config.agent.token_batch_chars:
+                buffered_chars += len(token)
+                if buffered_chars >= app_config.agent.token_batch_chars:
                     flush_token_buffer()
-        telemetry_manager.record_histogram("llm_latency_seconds", time.perf_counter() - llm_started_at)
+                    buffered_chars = 0
         flush_token_buffer()
         interpretation = "".join(chunks)
         if not interpretation.strip():

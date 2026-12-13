@@ -64,76 +64,63 @@ class LLMGateway:
             if hasattr(client, "with_structured_output"):
                 try:
                     structured = client.with_structured_output(schema)
-                    result = await structured.ainvoke(payload)
+                    result = await structured.ainvoke(await prompt.ainvoke(payload))
                     if isinstance(result, schema):
                         return result
                     return schema.model_validate(result)
-                except (NotImplementedError, ValueError, TypeError, RuntimeError):
-                    pass
                 except ValidationError:
                     raise
+                except (NotImplementedError, ValueError, TypeError, RuntimeError):
+                    pass
             chain = prompt | client | parser
             return await chain.ainvoke(payload)
 
         return await self._call_with_governance(prompt_name, payload, call_structured)
 
     async def astream_text(self, prompt_name: str, payload: dict[str, Any]) -> AsyncIterator[str]:
-        prompt_text = self.prompt_manager.render(prompt_name, payload)
-        route = self.router.route(fallback=False)
-        client = self.router.create_client(route.model_name)
+        prompt = PromptTemplate.from_template(self.prompt_manager.load_template(prompt_name))
+        prompt_value = await prompt.ainvoke(payload)
         started = time.perf_counter()
         first_token_at: float | None = None
         output_parts: list[str] = []
+        route = self.router.route(fallback=False)
         try:
-            with telemetry_manager.span(
-                "llm.request",
-                {
-                    "model_name": route.model_name,
-                    "fallback_used": route.fallback_used,
-                },
-            ):
-                prompt = PromptTemplate(
-                    template=self.prompt_manager.load_template(prompt_name), input_variables=list(payload)
-                )
-                chain = prompt | client
-                async for token in chain.astream(payload):
-                    content = str(getattr(token, "content", token))
-                    if first_token_at is None:
-                        first_token_at = time.perf_counter()
-                    output_parts.append(content)
-                    yield content
-        except Exception as exc:
-            if not self._is_retryable(exc) or not self.router.fallback_model:
-                raise
-            fallback_route = self.router.route(fallback=True)
-            fallback_client = self.router.create_client(fallback_route.model_name)
-            with telemetry_manager.span(
-                "llm.request",
-                {
-                    "model_name": fallback_route.model_name,
-                    "fallback_used": fallback_route.fallback_used,
-                },
-            ):
-                prompt = PromptTemplate(
-                    template=self.prompt_manager.load_template(prompt_name), input_variables=list(payload)
-                )
-                chain = prompt | fallback_client
-                async for token in chain.astream(payload):
-                    content = str(getattr(token, "content", token))
-                    if first_token_at is None:
-                        first_token_at = time.perf_counter()
-                    output_parts.append(content)
-                    yield content
+            while True:
+                try:
+                    with telemetry_manager.span(
+                        "llm.request",
+                        {"model_name": route.model_name, "fallback_used": route.fallback_used},
+                    ):
+                        client = self.router.create_client(route.model_name)
+                        async for token in client.astream(prompt_value):
+                            content = str(getattr(token, "content", token) or "")
+                            if not content:
+                                continue
+                            if first_token_at is None:
+                                first_token_at = time.perf_counter()
+                            output_parts.append(content)
+                            yield content
+                    break
+                except Exception as exc:
+                    # Switching after a visible delta would concatenate two different answers.
+                    if (
+                        route.fallback_used
+                        or output_parts
+                        or not self.router.fallback_model
+                        or not self._is_retryable(exc)
+                    ):
+                        raise
+                    route = self.router.route(fallback=True)
         finally:
             output_text = "".join(output_parts)
             self._record_usage(
                 route=route,
-                prompt_text=prompt_text,
+                prompt_text=prompt_value.to_string(),
                 response_text=output_text,
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
             if first_token_at is not None:
-                telemetry_manager.record_histogram("llm_latency_seconds", first_token_at - started)
+                telemetry_manager.record_histogram("llm_first_token_seconds", first_token_at - started)
 
     async def _call_with_governance(
         self,
@@ -142,7 +129,7 @@ class LLMGateway:
         call_factory: Callable[[Any, PromptTemplate], Any],
     ) -> Any:
         prompt_template = self.prompt_manager.load_template(prompt_name)
-        prompt_text = self.prompt_manager.render(prompt_name, payload)
+        prompt_text = prompt_template.format(**payload)
         primary = self.router.route(fallback=False)
         try:
             return await self._call_route(primary, prompt_template, prompt_text, payload, call_factory)

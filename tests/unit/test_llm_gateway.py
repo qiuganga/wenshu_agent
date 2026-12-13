@@ -109,6 +109,36 @@ async def test_gateway_applies_hard_timeout(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True])
+async def test_stream_fallback_only_before_first_visible_chunk(tmp_path, partial):
+    async def interrupted(prompt):
+        assert prompt.to_string() == "hello ok"
+        yield ""
+        if partial:
+            yield "first"
+        raise TimeoutError
+
+    router = FakeRouter(
+        {
+            "primary-model": RunnableLambda(interrupted),
+            "fallback-model": RunnableLambda(lambda _: "second"),
+        }
+    )
+    gateway = LLMGateway(router=router, prompt_manager=prompt_manager(tmp_path))
+    stream = gateway.astream_text("echo", {"name": "ok"})
+    if partial:
+        assert await anext(stream) == "first"
+        with pytest.raises(TimeoutError):
+            await anext(stream)
+        assert router.created == ["primary-model"]
+    else:
+        assert [chunk async for chunk in stream] == ["second"]
+        assert router.created == ["primary-model", "fallback-model"]
+        assert gateway.last_model_name == "fallback-model"
+        assert gateway.last_fallback_used
+
+
+@pytest.mark.asyncio
 async def test_gateway_streaming_records_output(tmp_path, monkeypatch):
     monkeypatch.setattr(app_config.llm, "max_retries", 0)
     router = FakeRouter({"primary-model": RunnableLambda(lambda payload: "stream-ok")})
@@ -129,7 +159,8 @@ async def test_gateway_structured_output_uses_schema(tmp_path, monkeypatch):
 
     class Structured:
         async def ainvoke(self, payload):
-            return {"value": payload["name"]}
+            assert payload.to_string() == "hello ok"
+            return {"value": "ok"}
 
     class Client:
         def with_structured_output(self, schema):
