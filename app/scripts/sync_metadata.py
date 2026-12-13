@@ -66,6 +66,7 @@ async def run_sync(config_path: Path, options: MetadataSyncOptions) -> dict[str,
             )
             return (await service.sync(meta_config, options)).to_dict()
     finally:
+        await embedding_client_manager.close()
         await dw_mysql_client_manager.close()
         await qdrant_client_manager.close()
         await es_client_manager.close()

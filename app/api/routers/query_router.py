@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Request
 from fastapi.params import Depends
@@ -9,6 +9,9 @@ from app.api.schemas.query_schema import QueryRequest
 from app.service.query_service import QueryService
 
 query_router = APIRouter()
+_SSE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}
+}
 
 
 def _streaming_response(generator):
@@ -19,7 +22,7 @@ def _streaming_response(generator):
     )
 
 
-@query_router.post("/api/v1/query")
+@query_router.post("/api/v1/query", response_class=StreamingResponse, responses=_SSE_RESPONSES)
 async def query_v1(
     query: QueryRequest,
     request: Request,
@@ -28,7 +31,7 @@ async def query_v1(
     return _streaming_response(query_service.query(query, request))
 
 
-@query_router.post("/api/query", deprecated=True)
+@query_router.post("/api/query", deprecated=True, response_class=StreamingResponse, responses=_SSE_RESPONSES)
 async def query_legacy(
     query: QueryRequest,
     request: Request,

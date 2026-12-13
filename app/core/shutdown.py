@@ -42,5 +42,11 @@ class ShutdownManager:
         return ShutdownResult(graceful=not timed_out, duration_seconds=duration, timed_out=timed_out)
 
     async def _run_cleanup(self, cleanup_steps: Iterable[Callable[[], Awaitable[Any]]]) -> None:
+        errors = []
         for step in cleanup_steps:
-            await step()
+            try:
+                await step()
+            except Exception as exc:
+                errors.append(exc)
+        if errors:
+            raise ExceptionGroup("Service resource cleanup failed", errors)

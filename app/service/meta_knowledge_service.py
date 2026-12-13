@@ -1,8 +1,7 @@
 import uuid
 from pathlib import Path
 
-from langchain_huggingface import HuggingFaceEndpointEmbeddings
-
+from app.clients.embedding_client_manager import LocalEndpointEmbeddings
 from app.config.meta_config import MetaConfig, load_meta_config
 from app.core.logging import logger
 from app.models.es.value_info_es import ValueInfoES
@@ -25,7 +24,7 @@ class MetaKnowledgeService:
         meta_mysql_repository: MetaMySQLRepository,
         dw_mysql_repository: DWMySQLRepository,
         column_qdrant_repository: ColumnQdrantRepository,
-        embedding_client: HuggingFaceEndpointEmbeddings,
+        embedding_client: LocalEndpointEmbeddings,
         value_es_repository: ValueESRepository,
         metric_qdrant_repository: MetricQdrantRepository,
     ):

@@ -20,33 +20,36 @@ async def lifespan(app: FastAPI):
     startup_started = time.perf_counter()
     if os.getenv("APP_SKIP_RUNTIME_CONFIG_VALIDATION") != "1":
         validate_runtime_config()
-    telemetry_manager.init()
-    telemetry_manager.increment_counter("startup_total")
-    redis_client_manager.init()
-    await admission_controller.reset()
-    await request_dedup_registry.clear()
-    embedding_client_manager.init()
-    qdrant_client_manager.init()
-    es_client_manager.init()
-    meta_mysql_client_manager.init()
-    dw_mysql_client_manager.init()
-    telemetry_manager.record_histogram("startup_time_seconds", time.perf_counter() - startup_started)
-    yield
     shutdown_manager = ShutdownManager(timeout_seconds=app_config.server.shutdown_timeout_seconds)
 
     async def stop_accepting():
         await admission_controller.begin_shutdown(timeout_seconds=app_config.server.shutdown_timeout_seconds)
 
-    await shutdown_manager.run(
-        stop_accepting=stop_accepting,
-        cleanup_steps=[
-            request_dedup_registry.clear,
-            qdrant_client_manager.close,
-            es_client_manager.close,
-            redis_client_manager.close,
-            meta_mysql_client_manager.close,
-            dw_mysql_client_manager.close,
-            telemetry_manager.shutdown,
-            admission_controller.reset,
-        ],
-    )
+    try:
+        telemetry_manager.init()
+        telemetry_manager.increment_counter("startup_total")
+        redis_client_manager.init()
+        await admission_controller.reset()
+        await request_dedup_registry.clear()
+        embedding_client_manager.init()
+        qdrant_client_manager.init()
+        es_client_manager.init()
+        meta_mysql_client_manager.init()
+        dw_mysql_client_manager.init()
+        telemetry_manager.record_histogram("startup_time_seconds", time.perf_counter() - startup_started)
+        yield
+    finally:
+        await shutdown_manager.run(
+            stop_accepting=stop_accepting,
+            cleanup_steps=[
+                request_dedup_registry.clear,
+                embedding_client_manager.close,
+                qdrant_client_manager.close,
+                es_client_manager.close,
+                redis_client_manager.close,
+                meta_mysql_client_manager.close,
+                dw_mysql_client_manager.close,
+                telemetry_manager.shutdown,
+                admission_controller.reset,
+            ],
+        )

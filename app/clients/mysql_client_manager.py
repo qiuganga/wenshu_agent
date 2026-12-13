@@ -1,6 +1,6 @@
 import asyncio
 
-from sqlalchemy import text
+from sqlalchemy import URL, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config.app_config import DBConfig, app_config
@@ -12,10 +12,15 @@ class MysqlClientManager:
         self.engine: AsyncEngine | None = None
         self.session_factory: async_sessionmaker[AsyncSession] | None = None
 
-    def _get_url(self):
-        return (
-            f"mysql+asyncmy://{self.db_config.user}:{self.db_config.password}"
-            f"@{self.db_config.host}:{self.db_config.port}/{self.db_config.database}?charset=utf8mb4"
+    def _get_url(self) -> URL:
+        return URL.create(
+            "mysql+asyncmy",
+            self.db_config.user,
+            self.db_config.password,
+            host=self.db_config.host,
+            port=self.db_config.port,
+            database=self.db_config.database,
+            query={"charset": "utf8mb4"},
         )
 
     def init(self):

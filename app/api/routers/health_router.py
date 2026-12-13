@@ -1,6 +1,5 @@
 import asyncio
 
-import httpx
 from fastapi import APIRouter
 from sqlalchemy import text
 
@@ -47,10 +46,14 @@ async def _check_embedding() -> bool:
     client = embedding_client_manager.client
     if client is None:
         return False
-    async with httpx.AsyncClient(timeout=2, trust_env=False) as http_client:
-        response = await http_client.post(f"{client.base_url}/embed", json={"inputs": ["health"]})
-        response.raise_for_status()
-    return True
+    return bool(await asyncio.wait_for(client.aembed_query("health"), timeout=2))
+
+
+async def _probe(check) -> bool:
+    try:
+        return await asyncio.wait_for(check, timeout=3)
+    except Exception:
+        return False
 
 
 @health_router.get("/health/ready")
@@ -63,11 +66,7 @@ async def ready():
         "redis": _check_redis(),
         "embedding": _check_embedding(),
     }
-    results = {}
-    for name, coro in checks.items():
-        try:
-            results[name] = await asyncio.wait_for(coro, timeout=3)
-        except Exception:
-            results[name] = False
+    outcomes = await asyncio.gather(*(_probe(check) for check in checks.values()))
+    results = dict(zip(checks, outcomes, strict=True))
     status = "ok" if all(results.values()) else "degraded"
     return {"status": status, "checks": results}

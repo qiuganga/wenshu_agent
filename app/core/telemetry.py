@@ -185,6 +185,7 @@ class TelemetryManager:
         self.shutdown_time_seconds = _NoopInstrument()
         self.sql_execution_seconds = _NoopInstrument()
         self.llm_latency_seconds = _NoopInstrument()
+        self.llm_first_token_seconds = _NoopInstrument()
         self.cache_lookup_latency_seconds = _NoopInstrument()
         self.embedding_latency_seconds = _NoopInstrument()
         self.semantic_search_latency_seconds = _NoopInstrument()
@@ -284,6 +285,7 @@ class TelemetryManager:
         self.shutdown_time_seconds = self._meter.create_histogram("shutdown_time_seconds")
         self.sql_execution_seconds = self._meter.create_histogram("sql_execution_seconds")
         self.llm_latency_seconds = self._meter.create_histogram("llm_latency_seconds")
+        self.llm_first_token_seconds = self._meter.create_histogram("llm_first_token_seconds")
         self.cache_lookup_latency_seconds = self._meter.create_histogram("cache_lookup_latency_seconds")
         self.embedding_latency_seconds = self._meter.create_histogram("embedding_latency_seconds")
         self.semantic_search_latency_seconds = self._meter.create_histogram("semantic_search_latency_seconds")
@@ -315,11 +317,19 @@ class TelemetryManager:
         started = time.perf_counter()
         otel_span_cm = None
         if self.enabled and self._tracer is not None:
-            otel_span_cm = self._tracer.start_as_current_span(name, attributes=safe_attributes)
+            # SDK exception events and status descriptions can include raw provider responses.
+            otel_span_cm = self._tracer.start_as_current_span(
+                name, attributes=safe_attributes, record_exception=False, set_status_on_exception=False
+            )
         try:
             if otel_span_cm is not None:
-                with otel_span_cm:
-                    yield
+                with otel_span_cm as span:
+                    try:
+                        yield
+                    except Exception:
+                        if trace is not None:
+                            span.set_status(trace.StatusCode.ERROR)
+                        raise
             else:
                 yield
         except Exception:
