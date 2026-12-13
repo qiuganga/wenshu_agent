@@ -1,8 +1,7 @@
-from fastapi import Depends
-from langchain_huggingface import HuggingFaceEndpointEmbeddings
+from fastapi import Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clients.embedding_client_manager import embedding_client_manager
+from app.clients.embedding_client_manager import LocalEndpointEmbeddings, embedding_client_manager
 from app.clients.es_client_manager import es_client_manager
 from app.clients.mysql_client_manager import dw_mysql_client_manager, meta_mysql_client_manager
 from app.clients.qdrant_client_manager import qdrant_client_manager
@@ -28,7 +27,9 @@ async def get_dw_session():
         yield session
 
 
-async def get_embedding_client():
+async def get_embedding_client() -> LocalEndpointEmbeddings:
+    if embedding_client_manager.client is None:
+        raise HTTPException(status_code=503, detail="Embedding client unavailable")
     return embedding_client_manager.client
 
 
@@ -59,7 +60,7 @@ async def get_dw_mysql_repository(session: AsyncSession = Depends(get_dw_session
 
 
 async def get_query_service(
-    embedding_client: HuggingFaceEndpointEmbeddings = Depends(get_embedding_client),
+    embedding_client: LocalEndpointEmbeddings = Depends(get_embedding_client),
     column_qdrant_repository: ColumnQdrantRepository = Depends(get_column_qdrant_repository),
     value_es_repository: ValueESRepository = Depends(get_value_es_repository),
     metric_qdrant_repository: MetricQdrantRepository = Depends(get_metric_qdrant_repository),

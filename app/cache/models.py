@@ -22,6 +22,7 @@ class CacheScope:
     schema_version: int = CACHE_SCHEMA_VERSION
     data_version: str = "v1"
     cache_namespace_version: str = "v1"
+    max_rows: int | None = None
 
 
 @dataclass(frozen=True)

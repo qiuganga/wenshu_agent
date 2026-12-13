@@ -142,6 +142,26 @@ def redis_admission(redis: FakeRedis, *, max_global=1, max_per_user=1, timeout_s
 
 
 @pytest.mark.asyncio
+async def test_redis_admission_releases_slot_if_shutdown_races_with_eval(monkeypatch):
+    redis = FakeRedis()
+    controller = redis_admission(redis)
+    original = redis.eval
+
+    async def evaluate(script, *args):
+        result = await original(script, *args)
+        if script == ADMISSION_ACQUIRE_LUA:
+            await controller.begin_shutdown()
+        return result
+
+    monkeypatch.setattr(redis, "eval", evaluate)
+    with pytest.raises(QueryLifecycleError) as exc:
+        await controller.acquire(user_id="u", key="k")
+    assert exc.value.code == "SERVICE_SHUTTING_DOWN"
+    assert not redis.values
+    assert all(not members for members in redis.zsets.values())
+
+
+@pytest.mark.asyncio
 async def test_redis_admission_global_limit_and_release():
     redis = FakeRedis()
     controller = redis_admission(redis, max_global=1, max_per_user=1)

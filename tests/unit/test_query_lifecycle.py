@@ -40,6 +40,21 @@ def parse_sse(chunks):
 
 
 @pytest.mark.asyncio
+async def test_shutdown_rejects_already_queued_waiter():
+    controller = QueryAdmissionController(max_global=1, max_per_user=1, timeout_seconds=2)
+    lease = await controller.acquire(user_id="first", key="first")
+    waiting = asyncio.create_task(controller.acquire(user_id="second", key="second"))
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    await controller.begin_shutdown()
+    await controller.release(lease)
+    with pytest.raises(QueryLifecycleError) as exc:
+        await asyncio.wait_for(waiting, timeout=1)
+    assert exc.value.code == "SERVICE_SHUTTING_DOWN"
+    assert controller.snapshot_for("second").global_active_queries == 0
+
+
+@pytest.mark.asyncio
 async def test_admission_global_limit_releases_and_cleans_user_count():
     controller = QueryAdmissionController(max_global=1, max_per_user=1, timeout_seconds=0.01)
     lease = await controller.acquire(user_id="u1", key="k1")
@@ -164,6 +179,21 @@ async def test_sse_queue_drops_progress_but_keeps_one_final_and_error():
     await stream.put_graph_event({"event": "result", "final_answer": "ok"})
     await stream.put_graph_event({"event": "result", "final_answer": "duplicate"})
     assert (await stream.queue.get())["final_answer"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_full_progress_queue_preserves_terminal_error_before_exception():
+    stream = LifecycleSSEQueue(maxsize=1, put_timeout_seconds=0.01)
+    await stream.put_graph_event({"event": "stage"})
+    await stream.put_graph_event({"event": "error", "code": "FAILED"})
+    await stream.put_graph_event({"event": "result", "final_answer": "late"})
+    failure = RuntimeError()
+    await stream.put_exception(failure)
+    assert stream.queue.qsize() == 3
+    assert stream.queue.get_nowait()["event"] == "stage"
+    assert stream.queue.get_nowait()["event"] == "error"
+    assert stream.queue.get_nowait() is failure
+    assert stream.queue.empty()
 
 
 @pytest.mark.asyncio

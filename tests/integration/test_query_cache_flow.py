@@ -1,12 +1,14 @@
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from app.api.schemas.query_schema import QueryRequest
 from app.cache.key_builder import CacheKeyBuilder
 from app.cache.models import CacheLookupResult, CacheScope
-from app.cache.service import CacheLookupOutcome
+from app.cache.service import CacheLookupOutcome, QueryCacheService
+from app.service.query_lifecycle import QueryAdmissionController
 from app.service.query_service import QueryService
 
 
@@ -112,3 +114,68 @@ def test_query_cache_identity_is_user_scope_isolated():
 
     assert user_a.query_hash != user_b.query_hash
     assert user_a.scope_hash != user_b.scope_hash
+
+
+def test_row_limit_is_part_of_the_cache_and_lease_scope():
+    cache = QueryCacheService.from_app_config()
+    small = cache.build_identity(query="same", user_id="u", max_rows=1)
+    large = cache.build_identity(query="same", user_id="u", max_rows=2)
+    assert small.scope_hash != large.scope_hash
+    assert small.query_hash != large.query_hash
+    assert cache.key_builder.lease_key(small) != cache.key_builder.lease_key(large)
+
+
+@pytest.mark.asyncio
+async def test_waiter_recognizes_fill_without_semantic_recall(monkeypatch):
+    cache = QueryCacheService.from_app_config()
+    cache.enabled = cache.exact_enabled = cache.semantic_enabled = True
+    identity = cache.build_identity(query="same", user_id="u")
+    monkeypatch.setattr(cache.lease, "redis_client", lambda: object())
+    cache.lease.wait_timeout_seconds = 1
+    hit = CacheLookupResult(True, "exact", SimpleNamespace(payload={"final_answer": "cached"}))
+    cache.exact_cache.load = AsyncMock(side_effect=[CacheLookupResult(False), hit])
+    cache.semantic_cache.lookup = AsyncMock()
+    outcome = await cache.wait_for_fill(identity)
+    assert outcome.hit and outcome.payload["final_answer"] == "cached"
+    assert cache.exact_cache.load.await_count == 2
+    cache.semantic_cache.lookup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["direct", "wait", "close", "failure"])
+async def test_cache_exit_releases_slot(monkeypatch, scenario):
+    controller = QueryAdmissionController(max_global=1, max_per_user=1, timeout_seconds=0.01)
+    monkeypatch.setattr("app.service.query_service.admission_controller", controller)
+    graph = RecordingGraph()
+    hit = CacheLookupOutcome(CacheLookupResult(True, "exact"), {"final_answer": "cached"})
+    cache = FakeCacheService(hit)
+    if scenario == "wait":
+        cache.outcome = None
+        cache.acquire_lease = AsyncMock(return_value=None)
+        cache.wait_for_fill = AsyncMock(return_value=hit)
+    elif scenario == "failure":
+        cache.lookup = AsyncMock(side_effect=ConnectionError("private data"))
+    stream = service(graph, cache).query(QueryRequest(query="hello", user_id="u", request_id="slot-" + scenario))
+    if scenario == "close":
+        chunks = [await anext(stream), await anext(stream)]
+        await stream.aclose()
+        expected = ["started", "result"]
+    else:
+        chunks = [chunk async for chunk in stream]
+        expected = ["started", "error" if scenario == "failure" else "result", "done"]
+    assert [event["event"] for event in parse_sse(chunks)] == expected
+    assert "private data" not in "".join(chunks)
+    assert controller.snapshot_for("u").global_active_queries == 0
+    assert graph.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_cache_release_failure_cannot_leak_admission_slot(monkeypatch):
+    controller = QueryAdmissionController(max_global=1, max_per_user=1, timeout_seconds=0.01)
+    monkeypatch.setattr("app.service.query_service.admission_controller", controller)
+    cache = FakeCacheService()
+    cache.release_lease = AsyncMock(side_effect=ConnectionError)
+    with pytest.raises(ConnectionError):
+        await collect(service(RecordingGraph(), cache), QueryRequest(query="hello", user_id="u"))
+    cache.release_lease.assert_awaited_once()
+    assert controller.snapshot_for("u").global_active_queries == 0

@@ -7,7 +7,6 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import Request
-from langchain_huggingface import HuggingFaceEndpointEmbeddings
 
 from app.agent.checkpoint import CheckpointStatus, checkpoint_manager
 from app.agent.context import DataAgentContext
@@ -16,6 +15,7 @@ from app.agent.state import DataAgentState, create_initial_state
 from app.api.schemas.query_schema import QueryRequest
 from app.cache.models import CacheIdentity
 from app.cache.service import QueryCacheService, query_cache_service
+from app.clients.embedding_client_manager import LocalEndpointEmbeddings
 from app.clients.redis_client_manager import redis_client_manager
 from app.config.app_config import app_config
 from app.core.context import execution_id_ctx_var, request_id_ctx_var, trace_id_ctx_var
@@ -72,7 +72,7 @@ async def watch_disconnect(request: Request, interval_seconds: float = 0.2) -> N
 class QueryService:
     def __init__(
         self,
-        embedding_client: HuggingFaceEndpointEmbeddings,
+        embedding_client: LocalEndpointEmbeddings,
         column_qdrant_repository: ColumnQdrantRepository,
         value_es_repository: ValueESRepository,
         metric_qdrant_repository: MetricQdrantRepository,
@@ -104,8 +104,9 @@ class QueryService:
     async def _produce_graph_chunks(
         self, stream: LifecycleSSEQueue, state: DataAgentState, security_context: SecurityContext
     ) -> None:
-        agen = self.agent_graph.astream(input=state, context=self._context(security_context), stream_mode="custom")
+        agen = None
         try:
+            agen = self.agent_graph.astream(input=state, context=self._context(security_context), stream_mode="custom")
             with telemetry_manager.span(
                 "graph_execution",
                 {
@@ -117,15 +118,15 @@ class QueryService:
                     await stream.put_graph_event(chunk)
             await asyncio.wait_for(stream.queue.put(_DONE), timeout=app_config.agent.sse_put_timeout_seconds)
         except asyncio.CancelledError as exc:
-            await stream.put_exception(exc)
-            with contextlib.suppress(Exception):
-                await agen.aclose()
+            if not stream.closed:
+                await stream.put_exception(exc)
             raise
         except Exception as exc:
             await stream.put_exception(exc)
         finally:
-            with contextlib.suppress(Exception):
-                await agen.aclose()
+            if agen is not None:
+                with contextlib.suppress(Exception):
+                    await agen.aclose()
 
     async def query(self, query_request: QueryRequest, request: Request | None = None) -> AsyncIterator[str]:
         request_id = request_id_ctx_var.get()
@@ -157,11 +158,12 @@ class QueryService:
         dedup_token = None
         stream: LifecycleSSEQueue | None = None
         graph_task: asyncio.Task[Any] | None = None
+        queue_task: asyncio.Task[Any] | None = None
         disconnect_task: asyncio.Task[Any] | None = None
         cache_identity: CacheIdentity | None = None
         cache_lease_owner: str | None = None
         cache_final_payload: dict[str, Any] | None = None
-        final_status = "failed"
+        final_status = "running"
         client_disconnected = False
         query_started_at = time.perf_counter()
         telemetry_manager.increment_counter("query_total")
@@ -195,135 +197,115 @@ class QueryService:
             sequence += 1
             return format_sse(payload)
 
-        if not is_resume:
-            yield emit("started", "Agent execution started", {"query_length": len(query_request.query)})
-            if execution_id:
-                await checkpoint_manager.mark_started_emitted(
-                    execution_id,
-                    dedup_request_id or request_id,
-                    {
-                        "query": query_request.query,
-                        "execution_id": execution_id,
-                        "request_id": dedup_request_id or request_id,
-                    },
-                )
+        snapshot = None
         try:
-            if dedup_request_id is not None:
-                with telemetry_manager.span("redis.dedup", {"execution_id": execution_id}):
-                    dedup_token = await request_dedup_registry.register(dedup_request_id)
-            admission_key = dedup_token.request_id_hash if dedup_token is not None else fallback_request_key
-            with telemetry_manager.span("redis.admission", {"execution_id": execution_id}):
-                admission_lease = await admission_controller.acquire(user_id=user_id, key=admission_key)
-        except AppException as exc:
-            app_exc = sanitize_exception(exc)
-            details = app_exc.details if isinstance(app_exc.details, dict) else {}
-            final_status = "duplicate" if app_exc.code == "DUPLICATE_REQUEST" else "rejected"
-            telemetry_manager.increment_counter("admission_reject_total", attributes={"error_code": app_exc.code})
-            self._audit_terminal(
-                app_exc.code,
-                final_status=final_status,
-                retry_count=0,
-                admission_wait_ms=0,
-                global_active_queries=details.get("global_active_queries"),
-                user_active_queries=details.get("user_active_queries"),
-                duplicate_request=app_exc.code == "DUPLICATE_REQUEST",
-                security_context=security_context,
-                permission_decision="ALLOW",
-            )
-            yield emit(
-                "error",
-                app_exc.message,
-                {"code": app_exc.code, "details": app_exc.details},
-                status="error",
-            )
-            yield emit("done", "Agent execution finished with error", status="error")
-            if dedup_token is not None:
-                await request_dedup_registry.complete(dedup_token, "failed")
-            error_code_for_metrics = (
-                (app_exc.details or {}).get("error_code") if isinstance(app_exc.details, dict) else app_exc.code
-            )
-            telemetry_manager.increment_counter("query_failed_total", attributes={"error_code": error_code_for_metrics})
-            if app_exc.code == "QUERY_TOTAL_TIMEOUT" or error_code_for_metrics == "QUERY_TOTAL_TIMEOUT":
-                telemetry_manager.increment_counter(
-                    "query_timeout_total", attributes={"error_code": "QUERY_TOTAL_TIMEOUT"}
-                )
-            telemetry_manager.record_histogram("query_latency_seconds", time.perf_counter() - query_started_at)
-            query_span.__exit__(None, None, None)
-            return
-
-        snapshot = admission_controller.snapshot_for(user_id, admission_lease.wait_ms)
-        telemetry_manager.set_active_queries(snapshot.global_active_queries)
-        if app_config.security.enabled and app_config.security.prompt_guard_enabled:
-            prompt_risk = prompt_injection_guard.check(query_request.query)
-            with telemetry_manager.span(
-                "security.prompt_guard",
-                {"user_hash": security_context.user_hash, "risk_level": prompt_risk.risk_level},
-            ):
-                pass
-            if not prompt_risk.allowed:
-                final_status = "rejected"
-                telemetry_manager.increment_counter(
-                    "query_failed_total", attributes={"error_code": "PROMPT_INJECTION_DETECTED"}
-                )
+            if not is_resume:
+                yield emit("started", "Agent execution started", {"query_length": len(query_request.query)})
+                if execution_id:
+                    await checkpoint_manager.mark_started_emitted(
+                        execution_id,
+                        dedup_request_id or request_id,
+                        {
+                            "query": query_request.query,
+                            "execution_id": execution_id,
+                            "request_id": dedup_request_id or request_id,
+                        },
+                    )
+            try:
+                if dedup_request_id is not None:
+                    with telemetry_manager.span("redis.dedup", {"execution_id": execution_id}):
+                        dedup_token = await request_dedup_registry.register(dedup_request_id)
+                admission_key = dedup_token.request_id_hash if dedup_token is not None else fallback_request_key
+                with telemetry_manager.span("redis.admission", {"execution_id": execution_id}):
+                    admission_lease = await admission_controller.acquire(user_id=user_id, key=admission_key)
+            except AppException as exc:
+                app_exc = sanitize_exception(exc)
+                details = app_exc.details if isinstance(app_exc.details, dict) else {}
+                final_status = "duplicate" if app_exc.code == "DUPLICATE_REQUEST" else "rejected"
+                telemetry_manager.increment_counter("admission_reject_total", attributes={"error_code": app_exc.code})
                 self._audit_terminal(
-                    "PROMPT_INJECTION_DETECTED",
+                    app_exc.code,
                     final_status=final_status,
                     retry_count=0,
-                    admission_wait_ms=snapshot.admission_wait_ms,
-                    global_active_queries=snapshot.global_active_queries,
-                    user_active_queries=snapshot.user_active_queries,
+                    admission_wait_ms=0,
+                    global_active_queries=details.get("global_active_queries"),
+                    user_active_queries=details.get("user_active_queries"),
+                    duplicate_request=app_exc.code == "DUPLICATE_REQUEST",
                     security_context=security_context,
-                    permission_decision="DENY",
-                    denied_reason="prompt_injection_detected",
-                    prompt_risk_level=prompt_risk.risk_level,
+                    permission_decision="ALLOW",
                 )
+                if dedup_token is not None:
+                    await request_dedup_registry.complete(dedup_token, "failed")
+                error_code_for_metrics = (
+                    (app_exc.details or {}).get("error_code") if isinstance(app_exc.details, dict) else app_exc.code
+                )
+                telemetry_manager.increment_counter(
+                    "query_failed_total", attributes={"error_code": error_code_for_metrics}
+                )
+                if app_exc.code == "QUERY_TOTAL_TIMEOUT" or error_code_for_metrics == "QUERY_TOTAL_TIMEOUT":
+                    telemetry_manager.increment_counter(
+                        "query_timeout_total", attributes={"error_code": "QUERY_TOTAL_TIMEOUT"}
+                    )
+                telemetry_manager.record_histogram("query_latency_seconds", time.perf_counter() - query_started_at)
                 yield emit(
                     "error",
-                    "Prompt injection risk detected",
-                    {"code": "PROMPT_INJECTION_DETECTED", "risk_level": prompt_risk.risk_level},
+                    app_exc.message,
+                    {"code": app_exc.code, "details": app_exc.details},
                     status="error",
                 )
                 yield emit("done", "Agent execution finished with error", status="error")
-                await request_dedup_registry.complete(dedup_token, "failed")
-                await admission_controller.release(admission_lease)
-                telemetry_manager.set_active_queries(0)
-                telemetry_manager.record_histogram("query_latency_seconds", time.perf_counter() - query_started_at)
-                query_span.__exit__(None, None, None)
                 return
-        cache_identity = self.cache_service.build_identity(
-            query=query_request.query,
-            user_id=user_id,
-            tenant_id=security_context.tenant_or_default,
-            permissions=list(security_context.permissions),
-        )
-        cache_lookup = await self.cache_service.lookup(cache_identity)
-        if cache_lookup.result.hit and cache_lookup.payload is not None:
-            yield emit("result", "Cache hit", cache_lookup.payload, node="cache")
-            yield emit("done", "Agent execution finished")
-            await request_dedup_registry.complete(dedup_token, "completed")
-            telemetry_manager.increment_counter("query_success_total")
-            telemetry_manager.record_histogram("query_latency_seconds", time.perf_counter() - query_started_at)
-            self._audit_terminal(
-                None,
-                final_status="success",
-                retry_count=0,
-                admission_wait_ms=snapshot.admission_wait_ms,
-                global_active_queries=snapshot.global_active_queries,
-                user_active_queries=snapshot.user_active_queries,
-                cache_hit=True,
-                cache_type=cache_lookup.result.cache_type,
-                security_context=security_context,
-                permission_decision="ALLOW",
-            )
-            final_status = "success"
-            return
 
-        cache_lease_owner = await self.cache_service.acquire_lease(cache_identity)
-        if cache_lease_owner is None:
-            filled_lookup = await self.cache_service.wait_for_fill(cache_identity)
-            if filled_lookup is not None and filled_lookup.result.hit and filled_lookup.payload is not None:
-                yield emit("result", "Cache hit", filled_lookup.payload, node="cache")
-                yield emit("done", "Agent execution finished")
+            snapshot = admission_controller.snapshot_for(user_id, admission_lease.wait_ms)
+            telemetry_manager.set_active_queries(snapshot.global_active_queries)
+            if app_config.security.enabled and app_config.security.prompt_guard_enabled:
+                prompt_risk = prompt_injection_guard.check(query_request.query)
+                with telemetry_manager.span(
+                    "security.prompt_guard",
+                    {"user_hash": security_context.user_hash, "risk_level": prompt_risk.risk_level},
+                ):
+                    pass
+                if not prompt_risk.allowed:
+                    final_status = "rejected"
+                    telemetry_manager.increment_counter(
+                        "query_failed_total", attributes={"error_code": "PROMPT_INJECTION_DETECTED"}
+                    )
+                    self._audit_terminal(
+                        "PROMPT_INJECTION_DETECTED",
+                        final_status=final_status,
+                        retry_count=0,
+                        admission_wait_ms=snapshot.admission_wait_ms,
+                        global_active_queries=snapshot.global_active_queries,
+                        user_active_queries=snapshot.user_active_queries,
+                        security_context=security_context,
+                        permission_decision="DENY",
+                        denied_reason="prompt_injection_detected",
+                        prompt_risk_level=prompt_risk.risk_level,
+                    )
+                    await request_dedup_registry.complete(dedup_token, "failed")
+                    telemetry_manager.record_histogram("query_latency_seconds", time.perf_counter() - query_started_at)
+                    yield emit(
+                        "error",
+                        "Prompt injection risk detected",
+                        {"code": "PROMPT_INJECTION_DETECTED", "risk_level": prompt_risk.risk_level},
+                        status="error",
+                    )
+                    yield emit("done", "Agent execution finished with error", status="error")
+                    return
+            cache_identity = self.cache_service.build_identity(
+                query=query_request.query,
+                user_id=user_id,
+                tenant_id=security_context.tenant_or_default,
+                permissions=list(security_context.permissions),
+                max_rows=query_request.max_rows,
+            )
+            cache_lookup = await self.cache_service.lookup(cache_identity)
+            if not cache_lookup.hit:
+                cache_lease_owner = await self.cache_service.acquire_lease(cache_identity)
+                if cache_lease_owner is None:
+                    cache_lookup = await self.cache_service.wait_for_fill(cache_identity) or cache_lookup
+            if cache_lookup.result.hit and cache_lookup.payload is not None:
+                await checkpoint_manager.mark_completed(execution_id, dedup_request_id or request_id, {})
                 await request_dedup_registry.complete(dedup_token, "completed")
                 telemetry_manager.increment_counter("query_success_total")
                 telemetry_manager.record_histogram("query_latency_seconds", time.perf_counter() - query_started_at)
@@ -335,46 +317,47 @@ class QueryService:
                     global_active_queries=snapshot.global_active_queries,
                     user_active_queries=snapshot.user_active_queries,
                     cache_hit=True,
-                    cache_type=filled_lookup.result.cache_type,
+                    cache_type=cache_lookup.result.cache_type,
                     security_context=security_context,
                     permission_decision="ALLOW",
                 )
                 final_status = "success"
+                yield emit("result", "Cache hit", cache_lookup.payload, node="cache")
+                yield emit("done", "Agent execution finished")
                 return
 
-        state = create_initial_state(query_request.query)
-        state["execution_id"] = execution_id
-        state["request_id"] = dedup_request_id or request_id
-        state["security_context"] = security_context.to_safe_dict()
-        state["governance_context"] = governance_budget.safe_snapshot()
-        state["complexity"] = {
-            "complexity_level": complexity.complexity_level.value,
-            "reason_codes": complexity.reason_codes,
-            "estimated_llm_calls": complexity.estimated_llm_calls,
-            "estimated_agent_steps": complexity.estimated_agent_steps,
-            "estimated_token_range": list(complexity.estimated_token_range),
-        }
-        state["prompt_risk_level"] = "LOW"
-        state["budget"] = budget.summary()
-        state["admission_wait_ms"] = snapshot.admission_wait_ms
-        state["global_active_queries"] = snapshot.global_active_queries
-        state["user_active_queries"] = snapshot.user_active_queries
-        if query_request.max_rows is not None:
-            state["max_result_rows"] = min(query_request.max_rows, app_config.agent.max_result_rows)
-        state = await checkpoint_manager.resume_state(state, execution_id)  # type: ignore[assignment]
+            state = create_initial_state(query_request.query)
+            state["execution_id"] = execution_id
+            state["request_id"] = dedup_request_id or request_id
+            state["security_context"] = security_context.to_safe_dict()
+            state["governance_context"] = governance_budget.safe_snapshot()
+            state["complexity"] = {
+                "complexity_level": complexity.complexity_level.value,
+                "reason_codes": complexity.reason_codes,
+                "estimated_llm_calls": complexity.estimated_llm_calls,
+                "estimated_agent_steps": complexity.estimated_agent_steps,
+                "estimated_token_range": list(complexity.estimated_token_range),
+            }
+            state["prompt_risk_level"] = "LOW"
+            state["budget"] = budget.summary()
+            state["admission_wait_ms"] = snapshot.admission_wait_ms
+            state["global_active_queries"] = snapshot.global_active_queries
+            state["user_active_queries"] = snapshot.user_active_queries
+            if query_request.max_rows is not None:
+                state["max_result_rows"] = min(query_request.max_rows, app_config.agent.max_result_rows)
+            state = await checkpoint_manager.resume_state(state, execution_id)  # type: ignore[assignment]
 
-        stream = LifecycleSSEQueue(
-            maxsize=app_config.agent.sse_queue_maxsize,
-            put_timeout_seconds=app_config.agent.sse_put_timeout_seconds,
-        )
-        graph_task = asyncio.create_task(self._produce_graph_chunks(stream, state, security_context))
-        admission_controller.register_task(graph_task)
-        disconnect_task = (
-            asyncio.create_task(watch_disconnect(request, app_config.agent.disconnect_poll_interval_seconds))
-            if request is not None
-            else None
-        )
-        try:
+            stream = LifecycleSSEQueue(
+                maxsize=app_config.agent.sse_queue_maxsize,
+                put_timeout_seconds=app_config.agent.sse_put_timeout_seconds,
+            )
+            graph_task = asyncio.create_task(self._produce_graph_chunks(stream, state, security_context))
+            admission_controller.register_task(graph_task)
+            disconnect_task = (
+                asyncio.create_task(watch_disconnect(request, app_config.agent.disconnect_poll_interval_seconds))
+                if request is not None
+                else None
+            )
             while True:
                 remaining_budget = budget.remaining_or_raise()
                 queue_task = asyncio.create_task(stream.queue.get())
@@ -427,11 +410,11 @@ class QueryService:
                                 "fallback_used": False,
                             },
                         )
-                    yield emit("done", "Agent execution finished")
                     await request_dedup_registry.complete(dedup_token, "completed")
                     telemetry_manager.increment_counter("query_success_total")
                     telemetry_manager.record_histogram("query_latency_seconds", time.perf_counter() - query_started_at)
                     final_status = "success"
+                    yield emit("done", "Agent execution finished")
                     return
                 if isinstance(item, BaseException):
                     raise item
@@ -444,7 +427,9 @@ class QueryService:
                 if event == "result" and "final_answer" in safe_data:
                     cache_final_payload = dict(safe_data)
                 yield emit(event, message, safe_data or None, node=node)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, GeneratorExit):
+            if final_status != "running":
+                raise
             if stream is not None:
                 stream.closed = True
             if graph_task is not None:
@@ -456,14 +441,6 @@ class QueryService:
         except Exception as exc:
             app_exc = sanitize_exception(exc)
             final_status = "failed"
-            if not _error_already_emitted(app_exc.details):
-                yield emit(
-                    "error",
-                    app_exc.message,
-                    {"code": app_exc.code, "details": app_exc.details},
-                    status="error",
-                )
-            yield emit("done", "Agent execution finished with error", status="error")
             await request_dedup_registry.complete(dedup_token, "failed")
             await checkpoint_manager.mark_failed(
                 execution_id, dedup_request_id or request_id, state if "state" in locals() else {}
@@ -485,8 +462,8 @@ class QueryService:
                 final_status=final_status,
                 retry_count=0,
                 admission_wait_ms=admission_lease.wait_ms if admission_lease else None,
-                global_active_queries=snapshot.global_active_queries,
-                user_active_queries=snapshot.user_active_queries,
+                global_active_queries=snapshot.global_active_queries if snapshot else None,
+                user_active_queries=snapshot.user_active_queries if snapshot else None,
                 budget_exhausted=details.get("budget_exhausted") is True or app_exc.code == "QUERY_TOTAL_TIMEOUT",
                 dropped_sse_events=stream.dropped_events if stream else None,
                 client_disconnected=client_disconnected,
@@ -499,23 +476,34 @@ class QueryService:
                 masking_applied=state.get("masking_applied") if "state" in locals() else None,
                 prompt_risk_level=state.get("prompt_risk_level") if "state" in locals() else None,
             )
+            if not _error_already_emitted(app_exc.details):
+                yield emit(
+                    "error",
+                    app_exc.message,
+                    {"code": app_exc.code, "details": app_exc.details},
+                    status="error",
+                )
+            yield emit("done", "Agent execution finished with error", status="error")
         finally:
             if stream is not None:
                 stream.closed = True
-            if graph_task is not None:
-                graph_task.cancel()
-            if disconnect_task is not None:
-                disconnect_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, AttributeError):
-                await graph_task
-            if disconnect_task is not None:
-                with contextlib.suppress(asyncio.CancelledError):
-                    await disconnect_task
-            if cache_identity is not None:
-                await self.cache_service.release_lease(cache_identity, cache_lease_owner)
-            await admission_controller.release(admission_lease)
-            telemetry_manager.set_active_queries(0)
-            query_span.__exit__(None, None, None)
+            tasks = [task for task in (queue_task, graph_task, disconnect_task) if task is not None]
+            for task in tasks:
+                task.cancel()
+            try:
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                if cache_identity is not None and cache_lease_owner is not None:
+                    await self.cache_service.release_lease(cache_identity, cache_lease_owner)
+            finally:
+                try:
+                    if admission_lease is not None:
+                        await admission_controller.release(admission_lease)
+                        telemetry_manager.set_active_queries(
+                            admission_controller.snapshot_for(user_id).global_active_queries
+                        )
+                finally:
+                    query_span.__exit__(None, None, None)
 
     def _audit_terminal(
         self,

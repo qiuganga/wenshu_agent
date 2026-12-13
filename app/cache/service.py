@@ -24,6 +24,10 @@ class CacheLookupOutcome:
     result: CacheLookupResult
     payload: dict[str, Any] | None = None
 
+    @property
+    def hit(self) -> bool:
+        return self.result.hit and self.payload is not None
+
 
 class QueryCacheService:
     def __init__(
@@ -98,6 +102,7 @@ class QueryCacheService:
         data_source_id: str | None = None,
         database_id: str | None = None,
         locale: str | None = None,
+        max_rows: int | None = None,
     ) -> CacheIdentity:
         prompt_hash = ""
         try:
@@ -117,6 +122,7 @@ class QueryCacheService:
             prompt_template_hash=prompt_hash,
             data_version=app_config.cache.data_version,
             cache_namespace_version=app_config.cache.namespace_version,
+            max_rows=min(max_rows or app_config.agent.max_result_rows, app_config.agent.max_result_rows),
         )
         return self.key_builder.identity(query, scope)
 
@@ -146,8 +152,15 @@ class QueryCacheService:
     async def wait_for_fill(self, identity: CacheIdentity) -> CacheLookupOutcome | None:
         if not self.enabled:
             return None
-        result = await self.lease.wait_for_fill(identity, lambda: self.lookup(identity))
-        return result
+
+        async def poll() -> CacheLookupOutcome:
+            # A competing writer fills the same key. Avoid embedding the query on every poll.
+            if not self.exact_enabled:
+                return await self.lookup(identity)
+            exact = await self.exact_cache.load(identity)
+            return CacheLookupOutcome(exact, self._hit_payload(exact) if exact.hit and exact.entry else None)
+
+        return await self.lease.wait_for_fill(identity, poll)
 
     async def release_lease(self, identity: CacheIdentity, owner: str | None) -> None:
         await self.lease.release(identity, owner)

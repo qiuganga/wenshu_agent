@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import time
 from collections import OrderedDict
@@ -57,22 +56,21 @@ class QueryAdmissionController:
     async def acquire(self, *, user_id: str, key: str) -> AdmissionLease:
         started = time.perf_counter()
         async with self._condition:
-            if not self._accepting:
-                raise QueryLifecycleError(
-                    "SERVICE_SHUTTING_DOWN",
-                    "Service is shutting down",
-                    {"error_code": "SERVICE_SHUTTING_DOWN", "retryable": False},
-                    status_code=503,
-                )
-            if key in self._active_keys:
-                raise QueryLifecycleError(
-                    "DUPLICATE_REQUEST",
-                    "Duplicate request",
-                    {"error_code": "DUPLICATE_REQUEST", "retryable": False, "duplicate_request": True},
-                )
-
             deadline = started + self.timeout_seconds
             while True:
+                if not self._accepting:
+                    raise QueryLifecycleError(
+                        "SERVICE_SHUTTING_DOWN",
+                        "Service is shutting down",
+                        {"error_code": "SERVICE_SHUTTING_DOWN", "retryable": False},
+                        status_code=503,
+                    )
+                if key in self._active_keys:
+                    raise QueryLifecycleError(
+                        "DUPLICATE_REQUEST",
+                        "Duplicate request",
+                        {"error_code": "DUPLICATE_REQUEST", "retryable": False, "duplicate_request": True},
+                    )
                 if self._global_active < self.max_global and self._user_active.get(user_id, 0) < self.max_per_user:
                     self._global_active += 1
                     self._user_active[user_id] = self._user_active.get(user_id, 0) + 1
@@ -234,6 +232,8 @@ class RedisQueryAdmissionController:
         return self.redis_client()
 
     def snapshot_for(self, user_id: str, wait_ms: int = 0) -> AdmissionSnapshot:
+        if self._client() is None:
+            return self._fallback.snapshot_for(user_id, wait_ms)
         return self._last_snapshots.get(
             user_id,
             AdmissionSnapshot(admission_wait_ms=wait_ms, global_active_queries=0, user_active_queries=0),
@@ -243,19 +243,18 @@ class RedisQueryAdmissionController:
         client = self._client()
         if client is None:
             return await self._fallback.acquire(user_id=user_id, key=key)
-        if not self._accepting:
-            raise QueryLifecycleError(
-                "SERVICE_SHUTTING_DOWN",
-                "Service is shutting down",
-                {"error_code": "SERVICE_SHUTTING_DOWN", "retryable": False},
-                status_code=503,
-            )
-
         started = time.perf_counter()
         member = self._hash(key)
         deadline = started + self.timeout_seconds
         ttl_ms = max(1, int(self.lease_ttl_seconds * 1000))
         while True:
+            if not self._accepting:
+                raise QueryLifecycleError(
+                    "SERVICE_SHUTTING_DOWN",
+                    "Service is shutting down",
+                    {"error_code": "SERVICE_SHUTTING_DOWN", "retryable": False},
+                    status_code=503,
+                )
             now_ms = int(time.time() * 1000)
             expires_at_ms = now_ms + ttl_ms
             result = await client.eval(
@@ -278,7 +277,12 @@ class RedisQueryAdmissionController:
             wait_ms = int((time.perf_counter() - started) * 1000)
             self._last_snapshots[user_id] = AdmissionSnapshot(wait_ms, global_active, user_active)
             if status == "ok":
-                return AdmissionLease(user_id=user_id, key=key, wait_ms=wait_ms)
+                lease = AdmissionLease(user_id=user_id, key=key, wait_ms=wait_ms)
+                if self._accepting:
+                    return lease
+                # Shutdown started while Redis was processing the admission.
+                await self.release(lease)
+                continue
             if status == "duplicate":
                 raise QueryLifecycleError(
                     "DUPLICATE_REQUEST",
@@ -516,7 +520,9 @@ CRITICAL_EVENTS = {"error", "final", "cancelled"}
 
 class LifecycleSSEQueue:
     def __init__(self, *, maxsize: int, put_timeout_seconds: float):
-        self.queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=maxsize)
+        # One producer: reserve one terminal event and one completion/exception signal.
+        self._progress_limit = maxsize
+        self.queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=maxsize + 2)
         self.put_timeout_seconds = put_timeout_seconds
         self.closed = False
         self.dropped_events = 0
@@ -533,36 +539,17 @@ class LifecycleSSEQueue:
             )
         event_type = str(event.get("event", "stage"))
         is_final = event_type == "final" or "final_answer" in event
-        if event_type == "error":
-            if self._emitted_error:
-                return
-            self._emitted_error = True
-        if is_final:
-            if self._emitted_error or self._emitted_final or self._emitted_cancelled:
-                return
-            self._emitted_final = True
-        if event_type == "cancelled":
-            if self._emitted_cancelled:
-                return
-            self._emitted_cancelled = True
-        if self._emitted_cancelled and event_type not in CRITICAL_EVENTS:
+        if self._emitted_error or self._emitted_final or self._emitted_cancelled:
             self.dropped_events += 1
             return
         critical = event_type in CRITICAL_EVENTS or is_final
-        if not critical and self.queue.full():
+        if not critical and self.queue.qsize() >= self._progress_limit:
             self.dropped_events += 1
             return
-        try:
-            await asyncio.wait_for(self.queue.put(event), timeout=self.put_timeout_seconds if critical else None)
-        except TimeoutError as exc:
-            raise QueryLifecycleError(
-                "SSE_BACKPRESSURE_TIMEOUT",
-                "SSE backpressure timeout",
-                {"error_code": "SSE_BACKPRESSURE_TIMEOUT", "retryable": False},
-            ) from exc
+        self.queue.put_nowait(event)
+        self._emitted_error = event_type == "error"
+        self._emitted_final = is_final
+        self._emitted_cancelled = event_type == "cancelled"
 
     async def put_exception(self, exc: BaseException) -> None:
-        if self.queue.full():
-            with contextlib.suppress(asyncio.QueueEmpty):
-                self.queue.get_nowait()
         await asyncio.wait_for(self.queue.put(exc), timeout=self.put_timeout_seconds)
