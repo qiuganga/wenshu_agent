@@ -4,6 +4,7 @@ from langgraph.runtime import Runtime
 from app.agent.context import DataAgentContext
 from app.agent.nodes._sql_output import invoke_sql_gateway, sql_format_instructions
 from app.agent.state import DataAgentState
+from app.agent.verified_queries import business_context
 from app.core.logging import logger
 
 
@@ -16,6 +17,7 @@ async def correct_sql(state: DataAgentState, runtime: Runtime[DataAgentContext])
         "correct_sql",
         {
             "query": state["query"],
+            "business_context": business_context(state),
             "table_infos": yaml.dump(state.get("table_infos", []), allow_unicode=True, sort_keys=False),
             "metric_infos": yaml.dump(state.get("metric_infos", []), allow_unicode=True, sort_keys=False),
             "query_plan": yaml.dump(state.get("query_plan", {}), allow_unicode=True, sort_keys=False),

@@ -10,6 +10,7 @@ RETRYABLE_ERROR_CODES = frozenset(
         "SQL_SECURITY_FAILED",
         "SQL_SECURITY_VALIDATION_FAILED",
         "SQL_VALIDATION_FAILED",
+        "SQL_SEMANTIC_MISMATCH",
         "SQL_COST_TOO_HIGH",
         "LLM_SQL_PARSE_FAILED",
         "LLM_SQL_SCHEMA_FAILED",
@@ -57,6 +58,7 @@ SQL_FIXABLE_DETAIL_SIGNALS = (
 
 
 SAFE_ERROR_MESSAGES = {
+    "SQL_SEMANTIC_MISMATCH": "无法确认查询符合指定的指标、分组或时间口径，请明确计算方式后重试。",
     "SQL_COST_TOO_HIGH": "查询范围过大或执行成本过高，请缩小时间范围、减少维度或简化查询条件。",
     "SQL_SECURITY_FAILED": "当前查询未通过安全检查，请调整查询内容后重试。",
     "SQL_SECURITY_VALIDATION_FAILED": "当前查询未通过安全检查，请调整查询内容后重试。",

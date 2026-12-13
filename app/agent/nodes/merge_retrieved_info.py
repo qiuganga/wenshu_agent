@@ -1,6 +1,7 @@
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
+from app.agent.semantics import resolve_intent
 from app.agent.state import ColumnInfoState, DataAgentState, MetricInfoState, TableInfoState
 from app.core.logging import logger
 from app.models.mysql.column_info_mysql import ColumnInfoMySQL
@@ -23,6 +24,7 @@ async def merge_retrieved_info(state: DataAgentState, runtime: Runtime[DataAgent
 
     # Reconstruct in recall order, independent of the order of rows returned by IN.
     requested = [column_id for metric in retrieved_metrics for column_id in metric["relevant_columns"]]
+    requested.extend(resolve_intent(state.get("query", "")).required_columns())
     requested.extend(value["column_id"] for value in retrieved_values)
     missing = [key for key in dict.fromkeys(requested) if key not in retrieved_columns_map]
     additional = await meta_mysql_repository.get_columns_by_ids(missing)

@@ -24,6 +24,7 @@ class CacheScope:
     cache_namespace_version: str = "v1"
     max_rows: int | None = None
     rrf_weight: float | None = None
+    business_scope: str = ""
 
 
 @dataclass(frozen=True)

@@ -111,6 +111,7 @@ class LLMConfig:
 
 @dataclass
 class AgentConfig:
+    business_semantics_enabled: bool = True
     max_sql_retries: int = 2
     max_result_rows: int = 200
     result_sample_rows: int = 20

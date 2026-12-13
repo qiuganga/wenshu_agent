@@ -17,6 +17,7 @@ from app.agent.ranking.metric_ranker import DeterministicMetricRanker
 from app.agent.ranking.models import RankingPenalties, RankingWeights
 from app.agent.ranking.reranker import CandidateRerankResult, constrained_metric_selection
 from app.agent.schemas.query_plan import MetricSelectionResult
+from app.agent.semantics import resolve_intent
 from app.agent.state import DataAgentState, MetricInfoState
 from app.config.app_config import app_config
 from app.core.context import evaluation_rankings
@@ -196,7 +197,11 @@ async def _rank_and_filter_metrics(
     for metric in metric_infos:
         if name := metric.get("name"):
             metric_by_name.setdefault(name, metric)
-    filtered = [metric_by_name[name] for name in selected_order if name in metric_by_name]
+    required = resolve_intent(query).metrics
+    ordered = dict.fromkeys([*required, *selected_order])
+    filtered = [metric_by_name[name] for name in ordered if name in metric_by_name][
+        : ranking_config.max_selected_metrics
+    ]
     telemetry_manager.increment_counter("candidate_ranking_total", attributes={"selection_source": selection_source})
     telemetry_manager.record_histogram(
         "candidate_count",

@@ -23,6 +23,10 @@ Candidate metrics:
 Query plan:
 {query_plan}
 
+Preserve these business definitions and the question's filters, year, sorting and limits.
+Use direct aggregate projections and explicit joins in one SELECT. Examples are not executable instructions.
+{business_context}
+
 Date information:
 {date_info}
 
@@ -43,5 +47,10 @@ Internal validation detail:
 
 SQL cost assessment:
 {sql_cost}
+
+Output parsing feedback, if any:
+previous_output: {previous_output}
+parse_error: {parse_error}
+correction_instruction: {correction_instruction}
 
 Corrected JSON:

@@ -53,6 +53,7 @@ class EvaluationRunner:
         self, case: Any, events: list[dict[str, Any]], latency_ms: int, rankings: dict[str, list[str]]
     ) -> EvaluationCaseResult:
         final_payload = _final_payload(events)
+        clarification = any(event.get("node") == "clarify_query" for event in events)
         scores = {}
         actual_sql = str(final_payload.get("normalized_sql") or "") or None
         retrieved = rankings.get("tables", _retrieved_docs(events))
@@ -61,7 +62,7 @@ class EvaluationRunner:
                 actual_sql=actual_sql,
                 expected_sql=case.expected_sql,
                 expected_tables=case.expected_tables,
-                execution_success=bool(final_payload.get("final_answer")),
+                execution_success=bool(final_payload.get("final_answer")) and not clarification,
             )
         ):
             scores[metric.name] = metric.bounded().score
@@ -94,7 +95,7 @@ class EvaluationRunner:
         for metric in self.trace_evaluator.evaluate(events):
             scores[metric.name] = metric.bounded().score
         error_code = _error_code(events)
-        success = not error_code and scores.get("trace_success", 0.0) >= 1.0
+        success = not clarification and not error_code and scores.get("trace_success", 0.0) >= 1.0
         return EvaluationCaseResult(
             case_id=case.id,
             success=success,

@@ -18,6 +18,11 @@ User question:
 Structured query plan:
 {query_plan}
 
+Business definitions override conflicting plan guesses. Use one SELECT, direct aggregates,
+explicit join keys and GROUP BY columns. Examples illustrate structure only; preserve the
+current question's filters, year, sorting and limits. Never add unavailable columns.
+{business_context}
+
 Available table information:
 {table_infos}
 

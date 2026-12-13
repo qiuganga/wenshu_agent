@@ -1,0 +1,41 @@
+version: 1
+metrics:
+  GMV:
+    aliases: [GMV, 销售额, 销售总额, 销售金额, 成交总额, 订单总额, 订单金额, 收入, 营收]
+    aggregate: SUM
+    column: order_amount
+  AOV:
+    aliases: [AOV, 平均订单金额, 平均订单额, 平均销售额, 客单价, 平均单价]
+    aggregate: AVG
+    column: order_amount
+  units:
+    aliases: [销量, 销售件数, 销售数量, 购买数量]
+    aggregate: SUM
+    column: order_quantity
+  orders:
+    aliases: [订单数量, 订单数, 订单量]
+    aggregate: COUNT
+    column: order_id
+dimensions:
+  region: {aliases: [地区, 区域, 大区], table: dim_region, column: region_name, key: region_id}
+  province: {aliases: [省份, 省], table: dim_region, column: province, key: region_id}
+  category: {aliases: [品类, 商品类别, 产品类别, 类别, 分类], table: dim_product, column: category, key: product_id}
+  brand: {aliases: [品牌], table: dim_product, column: brand, key: product_id}
+  product: {aliases: [商品, 产品], table: dim_product, column: product_name, key: product_id}
+  membership: {aliases: [会员等级], table: dim_customer, column: member_level, key: customer_id}
+
+# Query recipes: only catalog identifiers are compiled into SQL.
+verified_queries:
+  - {question: 查询销售总额, metric: GMV}
+  - {question: 查询平均订单金额, metric: AOV}
+  - {question: 查询总销量, metric: units}
+  - {question: 查询订单数, metric: orders}
+  - {question: 查询各地区销售额, metric: GMV, dimension: region}
+  - {question: 查询各地区平均订单金额, metric: AOV, dimension: region}
+  - {question: 查询各地区销量, metric: units, dimension: region}
+  - {question: 查询各地区订单数, metric: orders, dimension: region}
+  - {question: 查询各省份销售额, metric: GMV, dimension: province}
+  - {question: 查询各品类销售额, metric: GMV, dimension: category}
+  - {question: 查询各品牌销售额, metric: GMV, dimension: brand}
+  - {question: 查询各商品销量, metric: units, dimension: product}
+  - {question: 查询各会员等级平均订单金额, metric: AOV, dimension: membership}

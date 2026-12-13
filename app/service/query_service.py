@@ -11,6 +11,7 @@ from fastapi import Request
 from app.agent.checkpoint import CheckpointStatus, checkpoint_manager
 from app.agent.context import DataAgentContext
 from app.agent.graph import graph
+from app.agent.semantics import resolve_intent
 from app.agent.state import DataAgentState, create_initial_state
 from app.api.schemas.query_schema import QueryRequest
 from app.cache.models import CacheIdentity
@@ -292,6 +293,28 @@ class QueryService:
                     )
                     yield emit("done", "Agent execution finished with error", status="error")
                     return
+            intent = resolve_intent(query_request.query)
+            if intent.clarification:
+                await request_dedup_registry.complete(dedup_token, "completed")
+                self._audit_terminal(
+                    None,
+                    final_status="clarification",
+                    retry_count=0,
+                    admission_wait_ms=snapshot.admission_wait_ms,
+                    global_active_queries=snapshot.global_active_queries,
+                    user_active_queries=snapshot.user_active_queries,
+                    security_context=security_context,
+                )
+                await checkpoint_manager.mark_completed(
+                    execution_id, dedup_request_id or request_id, {"audit_logged": True}
+                )
+                final_status = "clarification"
+                telemetry_manager.record_histogram("query_latency_seconds", time.perf_counter() - query_started_at)
+                yield emit(
+                    "result", "Clarification required", {"final_answer": intent.clarification}, node="clarify_query"
+                )
+                yield emit("done", "Agent execution finished")
+                return
             if evaluation_rankings.get() is None:
                 cache_identity = self.cache_service.build_identity(
                     query=query_request.query,

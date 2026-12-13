@@ -369,6 +369,37 @@ uv run python -m app.scripts.reset_demo
 
 当前 bootstrap 脚本用于本地演示前置检查；只有显式传入 `--sync-metadata` 时才会复用 `sync_metadata` 执行真实元数据同步。
 
+## 订单业务口径与主动澄清
+
+默认启用 `agent.business_semantics_enabled`。规则针对本仓库的订单演示仓库，切换到其他库时请先关闭该开关。
+`conf/business_semantics.yaml` 是受版本控制的业务定义；调整别名、维度或示例后需重启服务。
+部署时需包含该文件。示例只使用配置中的标识符和聚合类型，不接受用户提供的 SQL。
+
+| 指标 | 计算口径 |
+| --- | --- |
+| GMV / 销售额 | `SUM(fact_order.order_amount)` |
+| AOV / 平均订单金额 | `AVG(fact_order.order_amount)` |
+| 销量 | `SUM(fact_order.order_quantity)` |
+| 订单数 | `COUNT(fact_order.order_id)`，演示库每单一行 |
+
+维度包括地区、省份、品类、品牌、商品和会员等级。演示数据没有支付、取消或退款字段，以上口径不扣退款。
+
+1. 提问「查询 2025 年各地区销售情况」。通过准入和提示词安全检查后，返回
+   `started → result (node=clarify_query) → done`。澄清信息位于 `data.final_answer`，不查答案缓存、不调用模型或数据仓库。
+2. 用新请求 ID 提交完整问题「查询 2025 年各地区销售额，按销售额从高到低排序」。澄清是无状态的，不能只回复序号。
+3. 元数据合并时按字段 ID 补查定义，仅保留真实候选。规划使用业务口径；生成和修正阶段按指标、分组精确选取至多一条
+   通过当前候选表列校验的示例。示例不直接执行，不写入 State。答案缓存区分目录版本、指标、分组、年度和排序。
+4. SQL 通过只读和权限检查后，解析语法树检查聚合、关联键、请求分组、已识别整年条件和单指标排序方向。
+   不匹配返回内部错误码 `SQL_SEMANTIC_MISMATCH` 进入原有有限次修正，校验通过后仍需数据库验证和成本检查。
+
+规则覆盖单层聚合查询。明确要求明细、同比、环比等不适用此口径的问题沿用原流程；
+命中聚合规则后，复杂 CTE、子查询或窗口 SQL 需要改写。规则不能证明任意 SQL 等价，
+也不校验所有自然语言筛选条件。新增示例需对照 `conf/meta_config.yaml` 和固定数据的预期结果验证：
+
+```bash
+uv run pytest tests/unit/test_business_semantics.py tests/integration/test_business_query_flow.py -q -p no:cacheprovider
+```
+
 ## 离线评测说明
 
 `evals/` 提供 fake LLM 回归评测，默认不访问真实 LLM，也不读取生产数据库。

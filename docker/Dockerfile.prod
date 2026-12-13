@@ -33,6 +33,7 @@ RUN groupadd --system app \
 COPY --from=builder /build/.venv /app/.venv
 COPY app /app/app
 COPY conf/app_config.example.yaml /app/conf/app_config.example.yaml
+COPY conf/business_semantics.yaml /app/conf/business_semantics.yaml
 COPY prompts /app/prompts
 COPY main.py pyproject.toml README.md /app/
 

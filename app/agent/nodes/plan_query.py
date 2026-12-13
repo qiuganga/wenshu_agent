@@ -8,6 +8,7 @@ from langgraph.runtime import Runtime
 from app.agent.context import DataAgentContext
 from app.agent.schemas.query_plan import QueryPlan
 from app.agent.state import DataAgentState
+from app.agent.verified_queries import business_context
 from app.core.logging import logger
 from app.llm.gateway import llm_gateway
 from app.prompt.prompt_loader import load_prompt
@@ -33,6 +34,7 @@ async def plan_query(state: DataAgentState, runtime: Runtime[DataAgentContext]):
     parser = PydanticOutputParser(pydantic_object=QueryPlan)
     payload = {
         "query": state["query"],
+        "business_context": business_context(state, examples=False),
         "table_infos": yaml.dump(state.get("table_infos", []), allow_unicode=True, sort_keys=False),
         "metric_infos": yaml.dump(state.get("metric_infos", []), allow_unicode=True, sort_keys=False),
         "format_instructions": parser.get_format_instructions(),
@@ -43,7 +45,7 @@ async def plan_query(state: DataAgentState, runtime: Runtime[DataAgentContext]):
         else:
             prompt = PromptTemplate(
                 template=load_prompt("plan_query"),
-                input_variables=["query", "table_infos", "metric_infos"],
+                input_variables=["query", "table_infos", "metric_infos", "business_context"],
                 partial_variables={"format_instructions": parser.get_format_instructions()},
             )
             chain = prompt | llm | parser

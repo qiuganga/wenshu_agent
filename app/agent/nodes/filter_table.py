@@ -18,6 +18,7 @@ from app.agent.ranking.models import RankingPenalties, RankingWeights
 from app.agent.ranking.reranker import CandidateRerankResult, constrained_table_selection
 from app.agent.ranking.table_ranker import DeterministicTableRanker
 from app.agent.schemas.query_plan import TableSelectionResult
+from app.agent.semantics import resolve_intent
 from app.agent.state import DataAgentState, TableInfoState
 from app.config.app_config import app_config
 from app.core.context import evaluation_rankings
@@ -196,7 +197,9 @@ async def _rank_and_filter_tables(
     for table in table_infos:
         if name := table.get("name"):
             table_by_name.setdefault(name, table)
-    filtered = [table_by_name[name] for name in selected_order if name in table_by_name]
+    required = resolve_intent(query).required_tables()
+    ordered = dict.fromkeys([*required, *selected_order])
+    filtered = [table_by_name[name] for name in ordered if name in table_by_name][: ranking_config.max_selected_tables]
     score_summaries = [feature.safe_summary() for feature in deterministic_top]
     telemetry_manager.increment_counter("candidate_ranking_total", attributes={"selection_source": selection_source})
     telemetry_manager.record_histogram(

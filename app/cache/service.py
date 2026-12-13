@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from app.agent.semantics import REVISION, resolve_intent
 from app.cache.exact_cache import ExactCache
 from app.cache.key_builder import CacheKeyBuilder, permission_scope_hash
 from app.cache.lease import CacheLease
@@ -110,6 +111,7 @@ class QueryCacheService:
         except Exception:
             prompt_hash = ""
         ranking = app_config.agent.candidate_ranking
+        intent = resolve_intent(query)
         scope = CacheScope(
             tenant_id=tenant_id or "default",
             user_id=user_id or "anonymous",
@@ -125,6 +127,11 @@ class QueryCacheService:
             cache_namespace_version=app_config.cache.namespace_version,
             max_rows=min(max_rows or app_config.agent.max_result_rows, app_config.agent.max_result_rows),
             rrf_weight=ranking.rrf_weight if ranking.enabled else None,
+            business_scope=(
+                f"{REVISION}:{intent.metrics}:{intent.dimensions}:{intent.year}:{intent.direction}:{intent.top_one}"
+                if intent.metrics
+                else ""
+            ),
         )
         return self.key_builder.identity(query, scope)
 
