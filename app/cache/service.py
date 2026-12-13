@@ -109,6 +109,7 @@ class QueryCacheService:
             prompt_hash = prompt_template_manager.metadata("interpret_result").template_hash
         except Exception:
             prompt_hash = ""
+        ranking = app_config.agent.candidate_ranking
         scope = CacheScope(
             tenant_id=tenant_id or "default",
             user_id=user_id or "anonymous",
@@ -123,6 +124,7 @@ class QueryCacheService:
             data_version=app_config.cache.data_version,
             cache_namespace_version=app_config.cache.namespace_version,
             max_rows=min(max_rows or app_config.agent.max_result_rows, app_config.agent.max_result_rows),
+            rrf_weight=ranking.rrf_weight if ranking.enabled else None,
         )
         return self.key_builder.identity(query, scope)
 

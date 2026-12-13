@@ -3,7 +3,8 @@ from functools import partial
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
-from app.agent.nodes._recall_utils import recall_embedding_batches, recall_with_timeout, search_recall_candidates
+from app.agent.nodes._recall_utils import recall_embedding_batches, recall_with_timeout, search_recall_rankings
+from app.agent.ranking.fusion import RecallFusion
 from app.agent.state import DataAgentState
 from app.core.logging import logger
 from app.llm.gateway import llm_gateway as llm
@@ -30,7 +31,7 @@ async def recall_metric(state: DataAgentState, runtime: Runtime[DataAgentContext
         expanded_keywords = []
 
     retrieved_map: dict[str, MetricInfoQdrant] = {}
-    metric_vector_scores: dict[str, float] = {}
+    fusion = RecallFusion()
     async for embeddings in recall_embedding_batches(
         keywords + [str(value) for value in expanded_keywords],
         embed_batch=embedding_client.aembed_documents,
@@ -38,15 +39,17 @@ async def recall_metric(state: DataAgentState, runtime: Runtime[DataAgentContext
         state=state,
         node="recall_metric",
     ):
-        async for candidate in search_recall_candidates(repository, embeddings, state=state, node="recall_metric"):
-            payload = candidate.payload
-            retrieved_map.setdefault(payload["id"], payload)
-            metric_vector_scores[payload["name"]] = max(metric_vector_scores.get(payload["name"], 0.0), candidate.score)
+        async for ranking in search_recall_rankings(repository, embeddings, state=state, node="recall_metric"):
+            fusion.add((hit.payload["name"], hit.score) for hit in ranking)
+            for candidate in ranking:
+                payload = candidate.payload
+                retrieved_map.setdefault(payload["id"], payload)
 
     retrieved = list(retrieved_map.values())
     logger.info(f"recall metric count={len(retrieved)}")
     return {
         "retrieved_metrics": retrieved,
         "metric_candidates": retrieved,
-        "metric_vector_scores": metric_vector_scores,
+        "metric_vector_scores": fusion.peaks,
+        "metric_rrf_scores": fusion.consensus(),
     }

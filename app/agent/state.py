@@ -57,6 +57,8 @@ class DataAgentState(TypedDict, total=False):
     metric_infos: list[MetricInfoState]
     table_vector_scores: dict[str, float]
     metric_vector_scores: dict[str, float]
+    table_rrf_scores: dict[str, float]
+    metric_rrf_scores: dict[str, float]
     table_candidate_scores: list[dict[str, Any]]
     metric_candidate_scores: list[dict[str, Any]]
     table_selection_source: str
@@ -129,6 +131,8 @@ def create_initial_state(query: str, max_retries: int | None = None) -> DataAgen
         metric_infos=[],
         table_vector_scores={},
         metric_vector_scores={},
+        table_rrf_scores={},
+        metric_rrf_scores={},
         table_candidate_scores=[],
         metric_candidate_scores=[],
         table_selection_source="",

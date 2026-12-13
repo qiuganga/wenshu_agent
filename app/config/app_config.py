@@ -174,6 +174,7 @@ class CandidateRankingPenaltiesConfig:
 @dataclass
 class CandidateRankingConfig:
     enabled: bool = True
+    rrf_weight: float = 0.2
     deterministic_top_k_tables: int = 12
     deterministic_top_k_metrics: int = 12
     max_selected_tables: int = 6
@@ -469,6 +470,8 @@ def validate_runtime_config(config: AppConfig = app_config) -> None:
     if config.agent.token_batch_chars <= 0:
         raise ValueError("agent.token_batch_chars must be greater than 0")
     ranking = config.agent.candidate_ranking
+    if not 0 <= ranking.rrf_weight <= 1:
+        raise ValueError("agent.candidate_ranking.rrf_weight must be between 0 and 1")
     if ranking.deterministic_top_k_tables <= 0:
         raise ValueError("agent.candidate_ranking.deterministic_top_k_tables must be greater than 0")
     if ranking.deterministic_top_k_metrics <= 0:

@@ -379,6 +379,26 @@ uv run python -m evals.run_evaluation --smoke
 
 离线评测用于 smoke regression，不代表模型在真实业务上的绝对准确率。
 
+### 多关键词召回与排序评测
+
+表和指标按关键词分别保留向量排名。每个关键词下同一张表只投一次票，避免宽表因列多而占优。
+至少两组有效排名时，对每组去重后的名次（从 1 开始）计算 `1 / (2 + rank)`，累加后按每组均获第一的理论上限归一化。
+`agent.candidate_ranking.rrf_weight` 默认 0.2，仅替换向量打分项的 20%；设为 0 即回到原最高相似度策略。
+单组结果不混合。此处在应用侧融合已有 Qdrant 查询结果，不需要新索引或额外模型调用。
+排序开关与融合权重参与答案缓存键计算。首次部署会冷启动缓存，旧条目按原 TTL 过期。
+
+`app.evaluation.runner.EvaluationRunner` 与上面的 smoke 命令是不同入口。Runner 使用传入的查询服务；
+传入真实服务会访问其依赖。每次评测使用新请求 ID 并绕过答案缓存，保留准入和 SQL 安全校验。
+用 `expected_retrieval` 标注预期表名，用 `metadata.expected_metrics` 标注指标名。
+在 LLM 重排前计算 Recall@5、MRR@5 和 nDCG@5，仅对标注了相关项的用例评分。
+候选名称不写入公共 SSE。未提供结果比对证据时不报告 `result_match`。
+
+运行可重复的模拟 A/B 检查（不访问真实数据库或付费模型）：
+
+```bash
+uv run pytest tests/integration/test_retrieval_fusion.py -q -p no:cacheprovider
+```
+
 
 ## 已知限制
 

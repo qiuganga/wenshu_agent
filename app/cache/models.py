@@ -23,6 +23,7 @@ class CacheScope:
     data_version: str = "v1"
     cache_namespace_version: str = "v1"
     max_rows: int | None = None
+    rrf_weight: float | None = None
 
 
 @dataclass(frozen=True)

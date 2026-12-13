@@ -3,7 +3,8 @@ from functools import partial
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
-from app.agent.nodes._recall_utils import recall_embedding_batches, recall_with_timeout, search_recall_candidates
+from app.agent.nodes._recall_utils import recall_embedding_batches, recall_with_timeout, search_recall_rankings
+from app.agent.ranking.fusion import RecallFusion
 from app.agent.state import DataAgentState
 from app.core.logging import logger
 from app.llm.gateway import llm_gateway as llm
@@ -30,7 +31,7 @@ async def recall_column(state: DataAgentState, runtime: Runtime[DataAgentContext
         expanded_keywords = []
 
     retrieved_map: dict[str, ColumnInfoQdrant] = {}
-    table_vector_scores: dict[str, float] = {}
+    fusion = RecallFusion()
     async for embeddings in recall_embedding_batches(
         keywords + [str(value) for value in expanded_keywords],
         embed_batch=embedding_client.aembed_documents,
@@ -38,12 +39,17 @@ async def recall_column(state: DataAgentState, runtime: Runtime[DataAgentContext
         state=state,
         node="recall_column",
     ):
-        async for candidate in search_recall_candidates(repository, embeddings, state=state, node="recall_column"):
-            payload = candidate.payload
-            retrieved_map.setdefault(payload["id"], payload)
-            table_id = payload["table_id"]
-            table_vector_scores[table_id] = max(table_vector_scores.get(table_id, 0.0), candidate.score)
+        async for ranking in search_recall_rankings(repository, embeddings, state=state, node="recall_column"):
+            fusion.add((hit.payload["table_id"], hit.score) for hit in ranking)
+            for candidate in ranking:
+                payload = candidate.payload
+                retrieved_map.setdefault(payload["id"], payload)
 
     retrieved = list(retrieved_map.values())
     logger.info(f"recall column count={len(retrieved)}")
-    return {"retrieved_columns": retrieved, "table_candidates": retrieved, "table_vector_scores": table_vector_scores}
+    return {
+        "retrieved_columns": retrieved,
+        "table_candidates": retrieved,
+        "table_vector_scores": fusion.peaks,
+        "table_rrf_scores": fusion.consensus(),
+    }

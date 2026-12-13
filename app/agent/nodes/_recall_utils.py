@@ -73,13 +73,13 @@ async def recall_embedding_batches(
         yield vectors
 
 
-async def search_recall_candidates[PayloadT](
+async def search_recall_rankings[PayloadT](
     repository: BaseQdrantRepository[PayloadT],
     embeddings: list[list[float]],
     *,
     state: DataAgentState,
     node: str,
-) -> AsyncIterator[ScoredCandidate[PayloadT]]:
+) -> AsyncIterator[list[ScoredCandidate[PayloadT]]]:
     if len(embeddings) > 1 and hasattr(repository, "search_batch_with_scores"):
         batches = await recall_with_timeout(
             partial(repository.search_batch_with_scores, embeddings),
@@ -88,10 +88,9 @@ async def search_recall_candidates[PayloadT](
             operation_name="qdrant_search_batch",
             default=None,
         )
-        if batches is not None:
+        if batches is not None and len(batches) == len(embeddings):
             for candidates in batches:
-                for candidate in candidates:
-                    yield candidate
+                yield candidates
             return
 
     for embedding in embeddings:
@@ -112,5 +111,4 @@ async def search_recall_candidates[PayloadT](
                 default=[],
             )
             candidates = [ScoredCandidate(payload, 0.0) for payload in payloads]
-        for candidate in candidates:
-            yield candidate
+        yield candidates

@@ -1,3 +1,5 @@
+from itertools import batched
+
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +27,32 @@ class MetaMySQLRepository:
 
     async def get_column_info_by_id(self, column_id: str) -> ColumnInfoMySQL | None:
         return await self.session.get(ColumnInfoMySQL, column_id)
+
+    async def get_columns_by_ids(self, ids: list[str]) -> dict[str, ColumnInfoMySQL]:
+        columns: dict[str, ColumnInfoMySQL] = {}
+        for batch in batched(dict.fromkeys(ids), 500, strict=False):
+            rows = await self.session.scalars(select(ColumnInfoMySQL).where(ColumnInfoMySQL.id.in_(batch)))
+            columns.update((row.id, row) for row in rows)
+        return columns
+
+    async def get_tables_by_ids(self, ids: list[str]) -> dict[str, TableInfoMySQL]:
+        tables: dict[str, TableInfoMySQL] = {}
+        for batch in batched(dict.fromkeys(ids), 500, strict=False):
+            rows = await self.session.scalars(select(TableInfoMySQL).where(TableInfoMySQL.id.in_(batch)))
+            tables.update((row.id, row) for row in rows)
+        return tables
+
+    async def get_key_columns_by_table_ids(self, ids: list[str]) -> dict[str, list[ColumnInfoMySQL]]:
+        grouped: dict[str, list[ColumnInfoMySQL]] = {}
+        for batch in batched(dict.fromkeys(ids), 500, strict=False):
+            rows = await self.session.scalars(
+                select(ColumnInfoMySQL)
+                .where(ColumnInfoMySQL.table_id.in_(batch), ColumnInfoMySQL.role.in_(("primary_key", "foreign_key")))
+                .order_by(ColumnInfoMySQL.id)
+            )
+            for row in rows:
+                grouped.setdefault(row.table_id, []).append(row)
+        return grouped
 
     async def get_table_info_by_id(self, table_id: str) -> TableInfoMySQL | None:
         return await self.session.get(TableInfoMySQL, table_id)

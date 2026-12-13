@@ -15,6 +15,14 @@ def production_config() -> AppConfig:
     return config
 
 
+@pytest.mark.parametrize("weight", [-0.1, 1.1, float("nan")])
+def test_rrf_weight_must_be_a_fraction(weight):
+    config = production_config()
+    config.agent.candidate_ranking.rrf_weight = weight
+    with pytest.raises(ValueError, match="rrf_weight"):
+        validate_runtime_config(config)
+
+
 def test_production_config_accepts_safe_defaults():
     config = production_config()
 

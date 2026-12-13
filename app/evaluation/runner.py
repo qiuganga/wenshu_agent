@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import time
 from typing import Any
+from uuid import uuid4
 
 from app.api.schemas.query_schema import QueryRequest
+from app.core.context import evaluation_rankings
 from app.core.telemetry import telemetry_manager
 from app.evaluation.answer_metrics import evaluate_answer
 from app.evaluation.dataset import EvaluationDataset
@@ -26,25 +28,34 @@ class EvaluationRunner:
         with telemetry_manager.span("evaluation.run", {"candidate_count": len(dataset.cases)}):
             for case in dataset.cases:
                 started = time.perf_counter()
-                with telemetry_manager.span("evaluation.case", {"resource": case.id}):
-                    events = await self._run_case(case.question, case.id)
+                rankings: dict[str, list[str]] = {}
+                reset_handle = evaluation_rankings.set(rankings)
+                try:
+                    with telemetry_manager.span("evaluation.case", {"resource": case.id}):
+                        events = await self._run_case(case.question, uuid4().hex)
+                finally:
+                    evaluation_rankings.reset(reset_handle)
                 latency_ms = int((time.perf_counter() - started) * 1000)
-                result = self._evaluate_case(case, events, latency_ms)
+                result = self._evaluate_case(case, events, latency_ms, rankings)
                 telemetry_manager.record_histogram("evaluation_score", _mean(result.scores.values()))
                 if not result.success:
                     telemetry_manager.increment_counter("evaluation_failed_total")
                 results.append(result)
         return EvaluationReport(dataset.version, dataset.dataset_hash, results)
 
-    async def _run_case(self, question: str, case_id: str) -> list[dict[str, Any]]:
-        chunks = [chunk async for chunk in self.query_service.query(QueryRequest(query=question, request_id=case_id))]
+    async def _run_case(self, question: str, request_id: str) -> list[dict[str, Any]]:
+        chunks = [
+            chunk async for chunk in self.query_service.query(QueryRequest(query=question, request_id=request_id))
+        ]
         return _parse_sse(chunks)
 
-    def _evaluate_case(self, case: Any, events: list[dict[str, Any]], latency_ms: int) -> EvaluationCaseResult:
+    def _evaluate_case(
+        self, case: Any, events: list[dict[str, Any]], latency_ms: int, rankings: dict[str, list[str]]
+    ) -> EvaluationCaseResult:
         final_payload = _final_payload(events)
         scores = {}
         actual_sql = str(final_payload.get("normalized_sql") or "") or None
-        retrieved = _retrieved_docs(events)
+        retrieved = rankings.get("tables", _retrieved_docs(events))
         for metric in evaluate_sql(
             SQLEvaluationInput(
                 actual_sql=actual_sql,
@@ -54,8 +65,17 @@ class EvaluationRunner:
             )
         ):
             scores[metric.name] = metric.bounded().score
-        for metric in evaluate_retrieval(retrieved, case.expected_retrieval):
-            scores[metric.name] = metric.bounded().score
+        if case.expected_retrieval:
+            for metric in evaluate_retrieval(retrieved, case.expected_retrieval):
+                scores[metric.name] = metric.bounded().score
+        expected_metrics = case.metadata.get("expected_metrics")
+        if (
+            isinstance(expected_metrics, list)
+            and expected_metrics
+            and all(isinstance(m, str) for m in expected_metrics)
+        ):
+            for metric in evaluate_retrieval(rankings.get("metrics", []), expected_metrics):
+                scores[f"metric_{metric.name}"] = metric.bounded().score
         answer = str(final_payload.get("final_answer") or "")
         for metric in evaluate_answer(
             answer, case.expected_answer, context=str(final_payload.get("result_summary", {}))
@@ -109,7 +129,7 @@ def _retrieved_docs(events: list[dict[str, Any]]) -> list[str]:
     for event in events:
         data = event.get("data")
         if isinstance(data, dict):
-            value = data.get("retrieved_documents") or data.get("expected_retrieval")
+            value = data.get("retrieved_documents")
             if isinstance(value, list):
                 docs.extend(str(item) for item in value)
     return docs

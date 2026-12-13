@@ -7,7 +7,7 @@ import pytest
 from app.agent.nodes import recall_column as recall_column_module
 from app.agent.nodes import recall_metric as recall_metric_module
 from app.agent.nodes import recall_value as recall_value_module
-from app.agent.nodes._recall_utils import recall_embedding_batches, search_recall_candidates
+from app.agent.nodes._recall_utils import recall_embedding_batches, search_recall_rankings
 from app.agent.ranking.models import ScoredCandidate
 from app.config.app_config import app_config
 from app.service.query_lifecycle import QueryLifecycleError
@@ -184,12 +184,12 @@ async def test_qdrant_batch_error_falls_back_in_order_and_keeps_scores():
     vectors = [[1.0], [2.0]]
 
     candidates = [
-        candidate async for candidate in search_recall_candidates(repository, vectors, state={}, node="recall_column")
+        ranking async for ranking in search_recall_rankings(repository, vectors, state={}, node="recall_column")
     ]
 
     batch_search.assert_awaited_once_with(vectors)
     assert search.await_args_list == [call(vectors[0]), call(vectors[1])]
-    assert candidates == [first, second]
+    assert candidates == [[first], [second]]
 
 
 async def test_qdrant_batch_cancellation_does_not_fall_back():
@@ -199,6 +199,6 @@ async def test_qdrant_batch_cancellation_does_not_fall_back():
     )
 
     with pytest.raises(asyncio.CancelledError):
-        async for _ in search_recall_candidates(repository, [[1.0], [2.0]], state={}, node="recall_metric"):
+        async for _ in search_recall_rankings(repository, [[1.0], [2.0]], state={}, node="recall_metric"):
             pytest.fail("Cancelled search must not yield candidates")
     search.assert_not_called()

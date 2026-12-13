@@ -12,12 +12,14 @@ from pydantic import ValidationError
 
 from app.agent.context import DataAgentContext
 from app.agent.ranking.feature_extractor import QueryRequirementExtractor
+from app.agent.ranking.fusion import blend_scores
 from app.agent.ranking.metric_ranker import DeterministicMetricRanker
 from app.agent.ranking.models import RankingPenalties, RankingWeights
 from app.agent.ranking.reranker import CandidateRerankResult, constrained_metric_selection
 from app.agent.schemas.query_plan import MetricSelectionResult
 from app.agent.state import DataAgentState, MetricInfoState
 from app.config.app_config import app_config
+from app.core.context import evaluation_rankings
 from app.core.logging import logger
 from app.core.telemetry import telemetry_manager
 from app.llm.gateway import llm_gateway
@@ -129,17 +131,24 @@ async def _rank_and_filter_metrics(
     ):
         requirements = QueryRequirementExtractor().extract(state)
     selected_tables = state.get("table_infos", [])
+    fused = bool(ranking_config.rrf_weight and state.get("metric_rrf_scores"))
     with telemetry_manager.span(
         "ranking.metric_score",
-        {"candidate_count": len(metric_infos), "score_version": "v1"},
+        {"candidate_count": len(metric_infos), "score_version": "rrf_v1" if fused else "v1"},
     ):
+        ranking_state = state.copy()
+        ranking_state["metric_vector_scores"] = blend_scores(
+            state.get("metric_vector_scores", {}), state.get("metric_rrf_scores", {}), ranking_config.rrf_weight
+        )
         ranked = DeterministicMetricRanker(weights=weights, penalties=penalties).rank(
-            state,
+            ranking_state,
             requirements,
             metric_infos,
             selected_tables,
         )
     deterministic_top = ranked[: ranking_config.deterministic_top_k_metrics]
+    if (observed := evaluation_rankings.get()) is not None:
+        observed["metrics"] = [feature.metric_name for feature in deterministic_top]
     deterministic_names = [feature.metric_name for feature in deterministic_top]
     selection_source = "deterministic"
     reason_codes = ["DETERMINISTIC_RANKING"]
@@ -183,7 +192,10 @@ async def _rank_and_filter_metrics(
         selected_order = final_selection.selected_metrics
     else:
         selected_order = deterministic_names[: ranking_config.max_selected_metrics]
-    metric_by_name = {metric.get("name", ""): metric for metric in metric_infos if metric.get("name")}
+    metric_by_name: dict[str, MetricInfoState] = {}
+    for metric in metric_infos:
+        if name := metric.get("name"):
+            metric_by_name.setdefault(name, metric)
     filtered = [metric_by_name[name] for name in selected_order if name in metric_by_name]
     telemetry_manager.increment_counter("candidate_ranking_total", attributes={"selection_source": selection_source})
     telemetry_manager.record_histogram(

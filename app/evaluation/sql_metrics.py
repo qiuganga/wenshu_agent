@@ -25,13 +25,15 @@ def evaluate_sql(value: SQLEvaluationInput) -> list[MetricResult]:
     expected_tables = set(_tables(expected_ast) or [table.lower() for table in value.expected_tables])
     actual_columns = _columns(actual_ast)
     expected_columns = _expected_columns(expected_ast, value.expected_columns)
-    return [
+    scores = [
         MetricResult("sql_execution_success", 1.0 if value.execution_success else 0.0),
         MetricResult("schema_accuracy", 1.0 if actual_ast is not None else 0.0),
         MetricResult("table_selection_accuracy", ratio_score(actual_tables, expected_tables)),
         MetricResult("column_accuracy", ratio_score(actual_columns, expected_columns)),
-        MetricResult("result_match", 1.0 if value.result_match else 0.0 if value.result_match is False else 1.0),
     ]
+    if value.result_match is not None:
+        scores.append(MetricResult("result_match", float(value.result_match)))
+    return scores
 
 
 def _parse(sql: str | None) -> exp.Expression | None:

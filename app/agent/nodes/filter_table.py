@@ -13,12 +13,14 @@ from pydantic import ValidationError
 from app.agent.context import DataAgentContext
 from app.agent.ranking.coverage import CandidateSetCoverageCalculator
 from app.agent.ranking.feature_extractor import QueryRequirementExtractor
+from app.agent.ranking.fusion import blend_scores
 from app.agent.ranking.models import RankingPenalties, RankingWeights
 from app.agent.ranking.reranker import CandidateRerankResult, constrained_table_selection
 from app.agent.ranking.table_ranker import DeterministicTableRanker
 from app.agent.schemas.query_plan import TableSelectionResult
 from app.agent.state import DataAgentState, TableInfoState
 from app.config.app_config import app_config
+from app.core.context import evaluation_rankings
 from app.core.logging import logger
 from app.core.telemetry import telemetry_manager
 from app.llm.gateway import llm_gateway
@@ -127,12 +129,21 @@ async def _rank_and_filter_tables(
         {"candidate_count": len(table_infos), "score_version": "v1"},
     ):
         requirements = QueryRequirementExtractor().extract(state)
+    fused = bool(ranking_config.rrf_weight and state.get("table_rrf_scores"))
     with telemetry_manager.span(
         "ranking.table_score",
-        {"candidate_count": len(table_infos), "score_version": "v1"},
+        {"candidate_count": len(table_infos), "score_version": "rrf_v1" if fused else "v1"},
     ):
-        ranked = DeterministicTableRanker(weights=weights, penalties=penalties).rank(state, requirements, table_infos)
+        ranking_state = state.copy()
+        ranking_state["table_vector_scores"] = blend_scores(
+            state.get("table_vector_scores", {}), state.get("table_rrf_scores", {}), ranking_config.rrf_weight
+        )
+        ranked = DeterministicTableRanker(weights=weights, penalties=penalties).rank(
+            ranking_state, requirements, table_infos
+        )
     deterministic_top = ranked[: ranking_config.deterministic_top_k_tables]
+    if (observed := evaluation_rankings.get()) is not None:
+        observed["tables"] = [feature.table_name for feature in deterministic_top]
     coverage = CandidateSetCoverageCalculator().greedy_cover(
         ranked_features=deterministic_top,
         requirements=requirements,
@@ -181,7 +192,10 @@ async def _rank_and_filter_tables(
         selected_order = final_selection.selected_tables
     else:
         selected_order = deterministic_names[: ranking_config.max_selected_tables]
-    table_by_name = {table.get("name", ""): table for table in table_infos if table.get("name")}
+    table_by_name: dict[str, TableInfoState] = {}
+    for table in table_infos:
+        if name := table.get("name"):
+            table_by_name.setdefault(name, table)
     filtered = [table_by_name[name] for name in selected_order if name in table_by_name]
     score_summaries = [feature.safe_summary() for feature in deterministic_top]
     telemetry_manager.increment_counter("candidate_ranking_total", attributes={"selection_source": selection_source})

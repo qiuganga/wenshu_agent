@@ -117,6 +117,7 @@ agent:
   log_full_sql: false
   candidate_ranking:
     enabled: true
+    rrf_weight: 0.2  # Set to 0 to use peak vector similarity only.
     deterministic_top_k_tables: 12
     deterministic_top_k_metrics: 12
     max_selected_tables: 6

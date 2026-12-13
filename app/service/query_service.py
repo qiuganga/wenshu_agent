@@ -18,7 +18,7 @@ from app.cache.service import QueryCacheService, query_cache_service
 from app.clients.embedding_client_manager import LocalEndpointEmbeddings
 from app.clients.redis_client_manager import redis_client_manager
 from app.config.app_config import app_config
-from app.core.context import execution_id_ctx_var, request_id_ctx_var, trace_id_ctx_var
+from app.core.context import evaluation_rankings, execution_id_ctx_var, request_id_ctx_var, trace_id_ctx_var
 from app.core.events import AgentEvent, elapsed_ms, format_sse
 from app.core.exceptions import AppException, sanitize_exception
 from app.core.query_audit import log_query_audit
@@ -292,39 +292,40 @@ class QueryService:
                     )
                     yield emit("done", "Agent execution finished with error", status="error")
                     return
-            cache_identity = self.cache_service.build_identity(
-                query=query_request.query,
-                user_id=user_id,
-                tenant_id=security_context.tenant_or_default,
-                permissions=list(security_context.permissions),
-                max_rows=query_request.max_rows,
-            )
-            cache_lookup = await self.cache_service.lookup(cache_identity)
-            if not cache_lookup.hit:
-                cache_lease_owner = await self.cache_service.acquire_lease(cache_identity)
-                if cache_lease_owner is None:
-                    cache_lookup = await self.cache_service.wait_for_fill(cache_identity) or cache_lookup
-            if cache_lookup.result.hit and cache_lookup.payload is not None:
-                await checkpoint_manager.mark_completed(execution_id, dedup_request_id or request_id, {})
-                await request_dedup_registry.complete(dedup_token, "completed")
-                telemetry_manager.increment_counter("query_success_total")
-                telemetry_manager.record_histogram("query_latency_seconds", time.perf_counter() - query_started_at)
-                self._audit_terminal(
-                    None,
-                    final_status="success",
-                    retry_count=0,
-                    admission_wait_ms=snapshot.admission_wait_ms,
-                    global_active_queries=snapshot.global_active_queries,
-                    user_active_queries=snapshot.user_active_queries,
-                    cache_hit=True,
-                    cache_type=cache_lookup.result.cache_type,
-                    security_context=security_context,
-                    permission_decision="ALLOW",
+            if evaluation_rankings.get() is None:
+                cache_identity = self.cache_service.build_identity(
+                    query=query_request.query,
+                    user_id=user_id,
+                    tenant_id=security_context.tenant_or_default,
+                    permissions=list(security_context.permissions),
+                    max_rows=query_request.max_rows,
                 )
-                final_status = "success"
-                yield emit("result", "Cache hit", cache_lookup.payload, node="cache")
-                yield emit("done", "Agent execution finished")
-                return
+                cache_lookup = await self.cache_service.lookup(cache_identity)
+                if not cache_lookup.hit:
+                    cache_lease_owner = await self.cache_service.acquire_lease(cache_identity)
+                    if cache_lease_owner is None:
+                        cache_lookup = await self.cache_service.wait_for_fill(cache_identity) or cache_lookup
+                if cache_lookup.result.hit and cache_lookup.payload is not None:
+                    await checkpoint_manager.mark_completed(execution_id, dedup_request_id or request_id, {})
+                    await request_dedup_registry.complete(dedup_token, "completed")
+                    telemetry_manager.increment_counter("query_success_total")
+                    telemetry_manager.record_histogram("query_latency_seconds", time.perf_counter() - query_started_at)
+                    self._audit_terminal(
+                        None,
+                        final_status="success",
+                        retry_count=0,
+                        admission_wait_ms=snapshot.admission_wait_ms,
+                        global_active_queries=snapshot.global_active_queries,
+                        user_active_queries=snapshot.user_active_queries,
+                        cache_hit=True,
+                        cache_type=cache_lookup.result.cache_type,
+                        security_context=security_context,
+                        permission_decision="ALLOW",
+                    )
+                    final_status = "success"
+                    yield emit("result", "Cache hit", cache_lookup.payload, node="cache")
+                    yield emit("done", "Agent execution finished")
+                    return
 
             state = create_initial_state(query_request.query)
             state["execution_id"] = execution_id

@@ -8,6 +8,7 @@ from app.api.schemas.query_schema import QueryRequest
 from app.cache.key_builder import CacheKeyBuilder
 from app.cache.models import CacheLookupResult, CacheScope
 from app.cache.service import CacheLookupOutcome, QueryCacheService
+from app.config.app_config import app_config
 from app.service.query_lifecycle import QueryAdmissionController
 from app.service.query_service import QueryService
 
@@ -114,6 +115,18 @@ def test_query_cache_identity_is_user_scope_isolated():
 
     assert user_a.query_hash != user_b.query_hash
     assert user_a.scope_hash != user_b.scope_hash
+
+
+def test_fusion_rollout_does_not_reuse_peak_only_cache_entries(monkeypatch):
+    cache = QueryCacheService.from_app_config()
+    config = app_config.agent.candidate_ranking
+    monkeypatch.setattr(config, "enabled", True)
+    monkeypatch.setattr(config, "rrf_weight", 0.0)
+    peak = cache.build_identity(query="sales", user_id="u")
+    monkeypatch.setattr(config, "rrf_weight", 0.2)
+    fused = cache.build_identity(query="sales", user_id="u")
+    assert peak.scope_hash != fused.scope_hash
+    assert peak.query_hash != fused.query_hash
 
 
 def test_row_limit_is_part_of_the_cache_and_lease_scope():

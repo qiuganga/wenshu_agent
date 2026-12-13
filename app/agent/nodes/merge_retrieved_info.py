@@ -18,24 +18,23 @@ async def merge_retrieved_info(state: DataAgentState, runtime: Runtime[DataAgent
     meta_mysql_repository = runtime.context["meta_mysql_repository"]
 
     retrieved_columns_map: dict[str, ColumnInfoQdrant] = {
-        retrieved_column["id"]: retrieved_column for retrieved_column in retrieved_columns
+        column["id"]: {**column, "examples": list(column["examples"])} for column in retrieved_columns
     }
 
-    for retrieved_metric in retrieved_metrics:
-        for relevant_column in retrieved_metric["relevant_columns"]:
-            if relevant_column not in retrieved_columns_map:
-                column_info_mysql = await meta_mysql_repository.get_column_info_by_id(relevant_column)
-                if column_info_mysql is not None:
-                    retrieved_columns_map[relevant_column] = convert_column_info_from_mysql_to_qdrant(column_info_mysql)
+    # Reconstruct in recall order, independent of the order of rows returned by IN.
+    requested = [column_id for metric in retrieved_metrics for column_id in metric["relevant_columns"]]
+    requested.extend(value["column_id"] for value in retrieved_values)
+    missing = [key for key in dict.fromkeys(requested) if key not in retrieved_columns_map]
+    additional = await meta_mysql_repository.get_columns_by_ids(missing)
+    for column_id in missing:
+        if column_id in additional:
+            retrieved_columns_map[column_id] = convert_column_info_from_mysql_to_qdrant(additional[column_id])
 
     for retrieved_value in retrieved_values:
         column_id = retrieved_value["column_id"]
         column_value = retrieved_value["value"]
         if column_id not in retrieved_columns_map:
-            column_info_mysql = await meta_mysql_repository.get_column_info_by_id(column_id)
-            if column_info_mysql is None:
-                continue
-            retrieved_columns_map[column_id] = convert_column_info_from_mysql_to_qdrant(column_info_mysql)
+            continue
         if column_value not in retrieved_columns_map[column_id]["examples"]:
             retrieved_columns_map[column_id]["examples"].append(column_value)
 
@@ -43,20 +42,26 @@ async def merge_retrieved_info(state: DataAgentState, runtime: Runtime[DataAgent
     for column in retrieved_columns_map.values():
         table_to_columns_map.setdefault(column["table_id"], []).append(column)
 
+    table_ids = list(table_to_columns_map)
+    keys = await meta_mysql_repository.get_key_columns_by_table_ids(table_ids)
+    tables = await meta_mysql_repository.get_tables_by_ids(table_ids)
     for table_id, columns in table_to_columns_map.items():
         column_ids = {column["id"] for column in columns}
-        key_columns: list[ColumnInfoMySQL] = await meta_mysql_repository.get_key_columns_by_table_id(table_id)
-        for key_column in key_columns:
+        for key_column in keys.get(table_id, []):
             if key_column.id not in column_ids:
                 columns.append(convert_column_info_from_mysql_to_qdrant(key_column))
 
     table_infos: list[TableInfoState] = []
     table_vector_scores_by_name: dict[str, float] = {}
+    consensus_by_name: dict[str, float] = {}
+    consensus_by_id = state.get("table_rrf_scores", {})
     table_vector_scores_by_id = state.get("table_vector_scores", {})
     for table_id, columns in table_to_columns_map.items():
-        table = await meta_mysql_repository.get_table_info_by_id(table_id)
+        table = tables.get(table_id)
         if table is None:
             continue
+        if table_id in consensus_by_id:
+            consensus_by_name[table.name] = consensus_by_id[table_id]
         table_vector_scores_by_name[table.name] = table_vector_scores_by_id.get(table_id, 0.0)
         table_infos.append(
             TableInfoState(
@@ -73,6 +78,7 @@ async def merge_retrieved_info(state: DataAgentState, runtime: Runtime[DataAgent
         "table_infos": table_infos,
         "metric_infos": metric_infos,
         "table_vector_scores": table_vector_scores_by_name,
+        "table_rrf_scores": consensus_by_name,
     }
 
 
@@ -102,7 +108,7 @@ def convert_column_info_from_mysql_to_qdrant(column_info_mysql: ColumnInfoMySQL)
         name=column_info_mysql.name,
         type=column_info_mysql.type,
         role=column_info_mysql.role,
-        examples=column_info_mysql.examples,
+        examples=list(column_info_mysql.examples),
         description=column_info_mysql.description,
         alias=column_info_mysql.alias,
         table_id=column_info_mysql.table_id,
